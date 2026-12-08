@@ -1,0 +1,20 @@
+<resources>
+    <style name="AppTheme" parent="android:style/Theme.Material.Light.NoActionBar">
+        <item name="android:fontFamily">serif</item>
+        <item name="android:windowActionModeOverlay">true</item>
+        <item name="android:colorAccent">#B82E26</item>
+        <item name="android:windowBackground">#EFE7D8</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:alertDialogTheme">@style/TvDialogTheme</item>
+    </style>
+    <style name="TvDialogTheme" parent="android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:fontFamily">serif</item>
+        <item name="android:colorAccent">#B82E26</item>
+        <item name="android:windowBackground">@drawable/tv_dialog_surface</item>
+        <item name="android:textColorPrimary">#1B1916</item>
+        <item name="android:textColorSecondary">#635B4E</item>
+        <item name="android:backgroundDimAmount">0.62</item>
+    </style>
+</resources>
