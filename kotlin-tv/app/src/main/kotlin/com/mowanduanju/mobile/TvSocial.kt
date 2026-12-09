@@ -163,19 +163,21 @@ class TvSocial(
         }
     }
 
-    private fun label(text: String, size: Float = 18f) =
+    private fun label(text: String, size: Float = 16f) =
         TextView(activity).apply {
             this.text = text
             textSize = size
+            typeface = TvStyle.serif
             setTextColor(TvStyle.text)
-            setPadding(dp(12), dp(9), dp(12), dp(9))
+            setPadding(dp(12), dp(8), dp(12), dp(8))
         }
 
     private fun button(text: String, action: () -> Unit) =
         label(text).apply {
             isFocusable = true
             isFocusableInTouchMode = true
-            minHeight = dp(48)
+            gravity = Gravity.CENTER_VERTICAL
+            minHeight = dp(46)
             background = TvStyle.card(activity, false)
             setOnFocusChangeListener { _, focus -> background = TvStyle.card(activity, focus) }
             setOnClickListener { action() }
@@ -189,49 +191,145 @@ class TvSocial(
         val body =
             LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(18), dp(12), dp(18), dp(12))
-                background = TvVisual.panel(activity)
+                setPadding(dp(16), dp(14), dp(16), dp(14))
+                background = TvVisual.panel(activity, modal = true)
             }
-        body.addView(label("弹幕设置", 22f))
+        body.addView(label("弹幕设置", 20f).apply {
+            typeface = TvStyle.serifBold
+            setPadding(dp(4), dp(2), dp(4), dp(10))
+        })
         val refreshers = mutableListOf<() -> Unit>()
         fun refreshOptions() {
             refreshers.forEach { it() }
             overlay?.updateLayout()
         }
+        fun rowMargin(bottomDp: Int = 6) = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(bottomDp) }
         fun option(title: () -> String, parent: LinearLayout = body, action: () -> Unit): TextView {
             val row = button(title()) {
                 action()
                 refreshOptions()
             }
             refreshers += { row.text = title() }
-            parent.addView(row)
+            parent.addView(row, rowMargin())
             return row
         }
+        fun makeStepButton(symbol: String, desc: String, onClick: () -> Unit): TextView =
+            TextView(activity).apply {
+                text = symbol
+                contentDescription = desc
+                textSize = 18f
+                typeface = TvStyle.serifBold
+                gravity = Gravity.CENTER
+                includeFontPadding = false
+                setTextColor(TvStyle.accentSecondary)
+                minWidth = dp(40)
+                minHeight = dp(36)
+                setPadding(dp(8), dp(2), dp(8), dp(2))
+                background = TvStyle.shape(
+                    activity,
+                    TvStyle.withAlpha(TvStyle.raised, 220),
+                    TvStyle.withAlpha(TvStyle.accentSecondary, 115),
+                    radius = 9,
+                )
+                isFocusable = true
+                isFocusableInTouchMode = false
+                setOnFocusChangeListener { _, focused ->
+                    background = if (focused) TvStyle.card(activity, true)
+                    else TvStyle.shape(
+                        activity,
+                        TvStyle.withAlpha(TvStyle.raised, 220),
+                        TvStyle.withAlpha(TvStyle.accentSecondary, 115),
+                        radius = 9,
+                    )
+                }
+                setOnClickListener { onClick() }
+            }
         fun <T> cycle(
             steps: List<T>,
             current: () -> T,
             title: (T) -> String,
             parent: LinearLayout = body,
+            wrapButtons: Boolean = false,
+            invertButtons: Boolean = false,
+            minusSymbol: String = "−",
+            plusSymbol: String = "+",
             save: (T) -> Unit,
         ) {
-            fun step(direction: Int) {
+            fun stepCyclic(direction: Int) {
                 val index = steps.indexOf(current())
                 val next = if (index >= 0) (index + direction + steps.size) % steps.size
                     else if (direction > 0) 0 else steps.lastIndex
                 save(steps[next])
             }
-            option({ title(current()) }, parent) { step(1) }.setOnKeyListener { _, key, event ->
-                val direction = when (key) {
-                    KeyEvent.KEYCODE_DPAD_LEFT -> -1
-                    KeyEvent.KEYCODE_DPAD_RIGHT -> 1
-                    else -> return@setOnKeyListener false
-                }
-                if (event.action == KeyEvent.ACTION_DOWN) {
-                    step(direction)
+            fun stepClamped(direction: Int) {
+                val index = steps.indexOf(current()).let { if (it >= 0) it else 0 }
+                val target = (index + direction).coerceIn(0, steps.lastIndex)
+                if (target != index) save(steps[target])
+            }
+            val rowContainer = LinearLayout(activity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dp(46)
+                setPadding(dp(12), dp(5), dp(8), dp(5))
+                background = TvStyle.card(activity, false)
+            }
+            val labelView = TextView(activity).apply {
+                text = title(current())
+                textSize = 15.5f
+                typeface = TvStyle.serif
+                setTextColor(TvStyle.text)
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                gravity = Gravity.CENTER_VERTICAL
+                isFocusable = true
+                isFocusableInTouchMode = true
+                setPadding(0, dp(4), dp(8), dp(4))
+                setOnFocusChangeListener { _, focus -> rowContainer.background = TvStyle.card(activity, focus) }
+                setOnClickListener {
+                    stepCyclic(1)
                     refreshOptions()
                 }
-                true
+                setOnKeyListener { _, key, event ->
+                    val direction = when (key) {
+                        KeyEvent.KEYCODE_DPAD_LEFT -> -1
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> 1
+                        else -> return@setOnKeyListener false
+                    }
+                    if (event.action == KeyEvent.ACTION_DOWN) {
+                        stepCyclic(direction)
+                        refreshOptions()
+                    }
+                    true
+                }
             }
+            val minusDir = if (invertButtons) 1 else -1
+            val plusDir = if (invertButtons) -1 else 1
+            val baseName = title(current()).substringBefore("：")
+            val minusBtn = makeStepButton(minusSymbol, "减小$baseName") {
+                if (wrapButtons) stepCyclic(minusDir) else stepClamped(minusDir)
+                refreshOptions()
+            }.apply { tag = "danmaku-minus:$baseName" }
+            val plusBtn = makeStepButton(plusSymbol, "增大$baseName") {
+                if (wrapButtons) stepCyclic(plusDir) else stepClamped(plusDir)
+                refreshOptions()
+            }.apply { tag = "danmaku-plus:$baseName" }
+            rowContainer.addView(labelView, LinearLayout.LayoutParams(0, -2, 1f))
+            rowContainer.addView(minusBtn, LinearLayout.LayoutParams(dp(40), dp(36)).apply { rightMargin = dp(6) })
+            rowContainer.addView(plusBtn, LinearLayout.LayoutParams(dp(40), dp(36)))
+            fun paintBounds() {
+                val cur = current()
+                labelView.text = title(cur)
+                if (!wrapButtons) {
+                    val idx = steps.indexOf(cur).let { if (it >= 0) it else 0 }
+                    val canMinus = (idx + minusDir) in steps.indices
+                    val canPlus = (idx + plusDir) in steps.indices
+                    minusBtn.alpha = if (canMinus) 1f else 0.32f
+                    plusBtn.alpha = if (canPlus) 1f else 0.32f
+                }
+            }
+            paintBounds()
+            refreshers += ::paintBounds
+            parent.addView(rowContainer, rowMargin())
         }
         fun numberOption(
             key: String,
@@ -248,7 +346,7 @@ class TvSocial(
             val content = LinearLayout(activity).apply {
                 orientation = LinearLayout.VERTICAL
                 visibility = View.GONE
-                setPadding(dp(10), 0, 0, 0)
+                setPadding(dp(8), 0, 0, 0)
             }
             lateinit var opener: TextView
             opener = button("$title ▸") {
@@ -256,20 +354,30 @@ class TvSocial(
                 content.visibility = if (expanded) View.VISIBLE else View.GONE
                 opener.text = "$title ${if (expanded) "▾" else "▸"}"
             }
-            body.addView(opener)
+            body.addView(opener, rowMargin())
             body.addView(content)
             return content
         }
         option({ "弹幕：${if(prefs.getBoolean("enabled",true)) "开" else "关"}" }) {
             prefs.edit().putBoolean("enabled", !prefs.getBoolean("enabled", true)).apply()
         }
-        cycle(DanmakuArea.entries, { DanmakuArea.fromPreference(prefs.getString("area", null)) },
-            { "显示区域：${it.label}" }) {
+        cycle(
+            DanmakuArea.entries,
+            { DanmakuArea.fromPreference(prefs.getString("area", null)) },
+            { "显示区域：${it.label}" },
+            wrapButtons = true,
+            minusSymbol = "‹",
+            plusSymbol = "›",
+        ) {
             prefs.edit().putString("area", it.preference).apply()
         }
         numberOption("lanes", 0, 0..MAX_LANES, { "行数上限：${if (it > 0) "$it 行" else "自动"}" })
-        cycle(DanmakuDensity.entries, { DanmakuDensity.fromPreference(prefs.getString("density", null)) },
-            { "密度：${it.label}" }) {
+        cycle(
+            DanmakuDensity.entries,
+            { DanmakuDensity.fromPreference(prefs.getString("density", null)) },
+            { "密度：${it.label}" },
+            invertButtons = true,
+        ) {
             prefs.edit().putString("density", it.preference).apply()
         }
         numberOption("font", DEFAULT_FONT_DP, MIN_FONT_DP..MAX_FONT_DP step 2, { "字号：$it" })
@@ -291,7 +399,8 @@ class TvSocial(
             button("重新读取弹幕") {
                 timed.clearCache()
                 reset(keepDialog = true)
-            }
+            },
+            rowMargin(),
         )
         troubleshooting.addView(button("查看读取诊断") {
             val counts = pages.values.flatMap { page ->
@@ -303,16 +412,19 @@ class TvSocial(
             val diagnostics = android.app.AlertDialog.Builder(activity).setTitle("弹幕读取诊断")
                 .setMessage(report).setPositiveButton("关闭", null).show()
             TvVisual.styleAlertDialog(diagnostics)
+        }, rowMargin())
+        body.addView(label("点击 − / + 可双向调节各项参数", 12.5f).apply {
+            setTextColor(TvStyle.muted)
+            setPadding(dp(4), dp(4), dp(4), dp(6))
         })
-        body.addView(label("方向键左右调节选项", 14f))
-        body.addView(button("关闭") { d.dismiss() })
+        body.addView(button("关闭") { d.dismiss() }.apply { gravity = Gravity.CENTER }, rowMargin(0))
         d.setContentView(ScrollView(activity).apply { addView(body) })
         d.setOnDismissListener {
             if (dialog === d) dialog = null
             if (anchor.isAttachedToWindow) anchor.requestFocus()
         }
         d.show()
-        d.window?.setLayout(minOf(dp(440), activity.resources.displayMetrics.widthPixels), -2)
+        d.window?.setLayout(minOf(dp(420), (activity.resources.displayMetrics.widthPixels * 0.92f).toInt()), -2)
         body.getChildAt(1).requestFocus()
     }
 

@@ -3486,11 +3486,11 @@ class MainActivity : Activity() {
                 visibility = View.GONE
             }
             stage.addView(seekHint, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
-            // 极简低存在感长按倍速角标：顶部居中、小号半透明胶囊，仅展示 >>2× / >>3×
-            boostHint = text("", 11f, Color.argb(170, 255, 255, 255)).apply {
-                setPadding(dp(8), dp(2), dp(8), dp(2))
-                setShadowLayer(2f, 0f, 1f, Color.argb(110, 0, 0, 0))
-                background = TvStyle.shape(this@MainActivity, Color.argb(56, 0, 0, 0), Color.TRANSPARENT, radius = 999)
+            // 极简低存在感长按倍速角标：贴合视频实际画面顶部居中、极小半透明无边框胶囊，仅展示 >>2× / >>3×
+            boostHint = text("", 10.5f, Color.argb(165, 255, 255, 255)).apply {
+                setPadding(dp(7), dp(2), dp(7), dp(2))
+                setShadowLayer(2f, 0f, 1f, Color.argb(100, 0, 0, 0))
+                background = TvStyle.shape(this@MainActivity, Color.argb(48, 0, 0, 0), Color.TRANSPARENT, radius = 999)
                 isFocusable = false
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 visibility = View.GONE
@@ -3724,12 +3724,22 @@ class MainActivity : Activity() {
                         }
 
                         override fun onRenderedFirstFrame() {
-                            if (active() && waitingForFirstFrame) {
-                                playbackFirstFrame()
-                                android.util.Log.i(
-                                    "MowanDuanju",
-                                    "Playback first frame episode=${episodeIndex+1} preloaded=${prefetched!=null} reused=$reuse elapsedMs=${android.os.SystemClock.elapsedRealtime()-playbackStarted}",
-                                )
+                            if (active()) {
+                                positionBoostHint()
+                                if (waitingForFirstFrame) {
+                                    playbackFirstFrame()
+                                    android.util.Log.i(
+                                        "MowanDuanju",
+                                        "Playback first frame episode=${episodeIndex+1} preloaded=${prefetched!=null} reused=$reuse elapsedMs=${android.os.SystemClock.elapsedRealtime()-playbackStarted}",
+                                    )
+                                }
+                            }
+                        }
+
+                        override fun onVideoSizeChanged(videoSize: VideoSize) {
+                            if (active()) {
+                                positionBoostHint()
+                                playerView?.post { if (active()) positionBoostHint() }
                             }
                         }
 
@@ -4813,11 +4823,7 @@ class MainActivity : Activity() {
             params.rightMargin = side + sRight
             status.layoutParams = params
         }
-        boostHint?.let { hint ->
-            val params = hint.layoutParams as FrameLayout.LayoutParams
-            params.topMargin = maxOf(dp(14), sTop + dp(6))
-            hint.layoutParams = params
-        }
+        positionBoostHint()
         syncOrientationButtons()
     }
 
@@ -5231,11 +5237,59 @@ class MainActivity : Activity() {
     private fun needsTextureSurface(): Boolean =
         VideoRotation.usesTexture(library.videoRotation) || softPlayerRotate90 || TvStyle.isLargeScreen(this)
 
+    private fun positionBoostHint() {
+        val hint = boostHint ?: return
+        val stage = playerStage ?: return
+        val insets = effectiveSafeInsets(softPlayerRotate90)
+        val sTop = insets[1]
+        val stageW = stage.width.takeIf { it > 0 } ?: (if (softPlayerRotate90) root.height else root.width)
+        val stageH = stage.height.takeIf { it > 0 } ?: (if (softPlayerRotate90) root.width else root.height)
+        var measuredTop = 0
+        if (library.videoRotation % 180 == 0) {
+            val surface = playerView?.videoSurfaceView
+            if (surface != null && surface.height > 0) {
+                var accTop = 0
+                var cur: View? = surface
+                var reachedStage = false
+                while (cur != null) {
+                    if (cur === stage) {
+                        reachedStage = true
+                        break
+                    }
+                    accTop += cur.top
+                    cur = cur.parent as? View
+                }
+                if (reachedStage) measuredTop = accTop.coerceAtLeast(0)
+            }
+        }
+        val vs = player?.videoSize
+        val formulaTop = if (vs != null && vs.width > 0 && vs.height > 0) {
+            MobilePlaybackPolicy.videoContentTopPx(
+                stageW = stageW,
+                stageH = stageH,
+                videoW = vs.width,
+                videoH = vs.height,
+                pixelRatio = vs.pixelWidthHeightRatio,
+                fitMode = library.frameMode == VideoFrameMode.FIT,
+                videoRotationDeg = library.videoRotation,
+            )
+        } else 0
+        val videoTop = if (library.frameMode == VideoFrameMode.FIT) maxOf(measuredTop, formulaTop) else 0
+        val maxTop = (stageH - dp(36)).coerceAtLeast(0)
+        val targetTop = maxOf(videoTop + dp(4), sTop + dp(4)).coerceAtMost(maxTop)
+        val params = hint.layoutParams as FrameLayout.LayoutParams
+        if (params.topMargin != targetTop) {
+            params.topMargin = targetTop
+            hint.layoutParams = params
+        }
+    }
+
     private fun startLongPressBoost() {
         val p = player ?: return
         val boost = MobilePlaybackPolicy.longPressBoostSpeed(library.playbackSpeed)
         longPressBoosting = true
         p.setPlaybackSpeed(boost)
+        positionBoostHint()
         boostHint?.apply {
             text = ">>${PlaybackSpeed.label(boost)}"
             visibility = View.VISIBLE
@@ -5299,6 +5353,7 @@ class MainActivity : Activity() {
             view.layoutParams = params
         }
         view.rotation = rotation.toFloat()
+        positionBoostHint()
     }
     private fun showRotationPicker(anchor: TextView) {
         tvTools.choose("画面旋转 · 仅旋转视频",VideoRotation.options.map { "${it}°" },anchor,{ index ->
@@ -5371,6 +5426,7 @@ class MainActivity : Activity() {
             { index ->
                 library.frameMode = VideoFrameMode.entries[index]
                 playerView?.resizeMode = frameResizeMode()
+                playerView?.post { positionBoostHint() }
                 if (anchor.tag != "playback-settings")
                     anchor.text = (if (inPlayer) "画面 " else "画面模式  ·  ") + library.frameMode.label
             },

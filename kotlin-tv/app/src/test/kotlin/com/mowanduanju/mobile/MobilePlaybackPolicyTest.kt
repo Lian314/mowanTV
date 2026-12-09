@@ -54,4 +54,33 @@ class MobilePlaybackPolicyTest {
         assertFalse(MobilePlaybackPolicy.effectiveLandscape(osLandscape = true, softRotate90 = true))
         assertEquals("横屏", MobilePlaybackPolicy.rotateButtonLabel(false))
     }
+
+    @Test
+    fun videoContentTopPxHugsActualVideoFrameInsideLetterbox() {
+        // 16:9 landscape video in 1080x2400 portrait -> rendered 1080x607.5 -> top = 896
+        assertEquals(
+            896,
+            MobilePlaybackPolicy.videoContentTopPx(1080, 2400, 1920, 1080, 1f, fitMode = true, videoRotationDeg = 0),
+        )
+        // 9:16 vertical short drama in 1080x2400 portrait -> rendered 1080x1920 -> top = 240
+        assertEquals(
+            240,
+            MobilePlaybackPolicy.videoContentTopPx(1080, 2400, 1080, 1920, 1f, fitMode = true, videoRotationDeg = 0),
+        )
+        // ZOOM / FILL fills stage height -> top = 0
+        assertEquals(
+            0,
+            MobilePlaybackPolicy.videoContentTopPx(1080, 2400, 1920, 1080, 1f, fitMode = false, videoRotationDeg = 0),
+        )
+        // 16:9 in 2400x1080 wide landscape -> pillarboxed, touches top -> top = 0
+        assertEquals(
+            0,
+            MobilePlaybackPolicy.videoContentTopPx(2400, 1080, 1920, 1080, 1f, fitMode = true, videoRotationDeg = 0),
+        )
+        // Rotated 90° swaps 1080x1920 into 16:9 landscape inside portrait -> top = 896
+        assertEquals(
+            896,
+            MobilePlaybackPolicy.videoContentTopPx(1080, 2400, 1080, 1920, 1f, fitMode = true, videoRotationDeg = 90),
+        )
+    }
 }

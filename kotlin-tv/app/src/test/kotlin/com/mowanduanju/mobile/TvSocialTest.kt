@@ -296,4 +296,49 @@ class TvSocialTest {
             controller.pause().stop().destroy()
         }
     }
+
+    @Test
+    fun touchStepperButtonsAdjustDanmakuSettingsUpAndDown() {
+        val controller = Robolectric.buildActivity(Activity::class.java).setup()
+        val activity = controller.get()
+        val social = TvSocial(activity, { null }, { null })
+        val prefs = activity.getSharedPreferences("social", 0)
+        prefs.edit().putInt("font", 14).putInt("alpha", 80).putString("density", "standard").apply()
+        try {
+            social.settings(Button(activity))
+            val decor = ShadowDialog.getLatestDialog().window!!.decorView
+            val fontMinus = decor.findViewWithTag<View>("danmaku-minus:字号")
+            val fontPlus = decor.findViewWithTag<View>("danmaku-plus:字号")
+            val densityMinus = decor.findViewWithTag<View>("danmaku-minus:密度")
+            val densityPlus = decor.findViewWithTag<View>("danmaku-plus:密度")
+            val areaMinus = decor.findViewWithTag<View>("danmaku-minus:显示区域")
+            val areaPlus = decor.findViewWithTag<View>("danmaku-plus:显示区域")
+
+            // 字号双向调节且下限不回绕
+            fontMinus.performClick()
+            assertEquals(12, prefs.getInt("font", 0))
+            fontMinus.performClick()
+            assertEquals(12, prefs.getInt("font", 0))
+            fontPlus.performClick()
+            fontPlus.performClick()
+            assertEquals(16, prefs.getInt("font", 0))
+
+            // 密度 − 变稀疏、+ 变密集
+            densityMinus.performClick()
+            assertEquals("relaxed", prefs.getString("density", null))
+            densityMinus.performClick()
+            assertEquals("sparse", prefs.getString("density", null))
+            densityPlus.performClick()
+            assertEquals("relaxed", prefs.getString("density", null))
+
+            // 显示区域支持双向切换
+            areaMinus.performClick()
+            assertEquals("top_quarter", prefs.getString("area", null))
+            areaPlus.performClick()
+            assertEquals("top", prefs.getString("area", null))
+        } finally {
+            social.destroy()
+            controller.pause().stop().destroy()
+        }
+    }
 }

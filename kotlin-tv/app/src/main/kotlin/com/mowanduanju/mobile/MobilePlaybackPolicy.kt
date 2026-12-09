@@ -31,4 +31,30 @@ internal object MobilePlaybackPolicy {
 
     fun rotateButtonLabel(effectiveLandscape: Boolean): String =
         if (effectiveLandscape) "竖屏" else "横屏"
+
+    /**
+     * 计算视频实际渲染画面在播放舞台内的顶部 Y 偏移（像素），让长按倍速角标紧贴视频内容顶部居中，
+     * 而非停留在上下黑边或整个 App 界面顶部。
+     */
+    fun videoContentTopPx(
+        stageW: Int,
+        stageH: Int,
+        videoW: Int,
+        videoH: Int,
+        pixelRatio: Float,
+        fitMode: Boolean,
+        videoRotationDeg: Int,
+    ): Int {
+        if (stageW <= 0 || stageH <= 0 || videoW <= 0 || videoH <= 0) return 0
+        if (!fitMode) return 0
+        val ratio = if (pixelRatio > 0f) pixelRatio else 1f
+        val rawW = videoW.toFloat() * ratio
+        val rawH = videoH.toFloat()
+        val effAspect = if (videoRotationDeg % 180 != 0) rawH / rawW else rawW / rawH
+        if (effAspect <= 0f) return 0
+        val stageAspect = stageW.toFloat() / stageH.toFloat()
+        if (effAspect <= stageAspect) return 0
+        val renderedH = stageW.toFloat() / effAspect
+        return ((stageH - renderedH) / 2f).toInt().coerceAtLeast(0)
+    }
 }
