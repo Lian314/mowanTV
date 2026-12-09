@@ -35,20 +35,26 @@ final class PlaybackPolicyTests: XCTestCase {
     }
 
     func testVideoContentTopAnchorsInsideActualVideoFrame() {
-        // Landscape 16:9 video centered inside portrait iPhone stage (390x844) -> letterboxed!
-        let stage = CGSize(width: 390, height: 844)
+        // 1. Landscape 16:9 video centered inside portrait iPhone stage (390x844) -> letterboxed
+        let phoneStage = CGSize(width: 390, height: 844)
         let landscapeVideo = CGSize(width: 1920, height: 1080)
-        let top = PlaybackPolicy.videoContentTop(stageSize: stage, videoSize: landscapeVideo, frameMode: .fit)
-        let expectedRenderedH = 390.0 / (1920.0 / 1080.0)
-        XCTAssertEqual(top, (844.0 - expectedRenderedH) / 2.0, accuracy: 0.5)
+        let landscapeTop = PlaybackPolicy.videoContentTop(stageSize: phoneStage, videoSize: landscapeVideo, frameMode: .fit)
+        let expectedLandscapeH = 390.0 / (1920.0 / 1080.0)
+        XCTAssertEqual(landscapeTop, (844.0 - expectedLandscapeH) / 2.0, accuracy: 0.5)
 
-        // Portrait 9:16 video in portrait stage fills height -> top == 0
+        // 2. Portrait 9:16 video inside tall iPhone stage (390x844, 9:19.5) -> subtle top/bottom letterbox (75.33pt)
         let portraitVideo = CGSize(width: 1080, height: 1920)
-        XCTAssertEqual(PlaybackPolicy.videoContentTop(stageSize: stage, videoSize: portraitVideo, frameMode: .fit), 0)
+        let portraitPhoneTop = PlaybackPolicy.videoContentTop(stageSize: phoneStage, videoSize: portraitVideo, frameMode: .fit)
+        let expectedPortraitH = 390.0 / (1080.0 / 1920.0)
+        XCTAssertEqual(portraitPhoneTop, (844.0 - expectedPortraitH) / 2.0, accuracy: 0.5)
 
-        // ZOOM / FILL modes fill the full stage -> top == 0
-        XCTAssertEqual(PlaybackPolicy.videoContentTop(stageSize: stage, videoSize: landscapeVideo, frameMode: .zoom), 0)
-        XCTAssertEqual(PlaybackPolicy.videoContentTop(stageSize: stage, videoSize: landscapeVideo, frameMode: .fill), 0)
+        // 3. Portrait 9:16 video on iPad stage (1024x768) -> pillarboxed left/right, fills full height -> top == 0
+        let iPadStage = CGSize(width: 1024, height: 768)
+        XCTAssertEqual(PlaybackPolicy.videoContentTop(stageSize: iPadStage, videoSize: portraitVideo, frameMode: .fit), 0)
+
+        // 4. ZOOM / FILL modes fill the full stage -> top == 0
+        XCTAssertEqual(PlaybackPolicy.videoContentTop(stageSize: phoneStage, videoSize: landscapeVideo, frameMode: .zoom), 0)
+        XCTAssertEqual(PlaybackPolicy.videoContentTop(stageSize: phoneStage, videoSize: landscapeVideo, frameMode: .fill), 0)
     }
 
     func testOrientationPolicyLabels() {
