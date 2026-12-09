@@ -28,7 +28,7 @@ final class SigningAndCryptoTests: XCTestCase {
             base: "https://example.test/model",
             values: identity,
             body: body,
-            nowMs: 1_800_000_000_000
+            now: 1_800_000_000_000
         )
 
         XCTAssertEqual(
@@ -62,7 +62,7 @@ final class SigningAndCryptoTests: XCTestCase {
         ]
 
         for (ts, hexExpected) in expected {
-            let actual = AesV3(key: key, ts: ts, v5: true).encrypt(source, iv: iv)
+            let actual = AesV3(key: key, timestamp: ts, v5: true).encrypt(source: source, iv: iv)
             XCTAssertEqual(CryptoPrimitives.hexEncode(actual), hexExpected, "carrier ts=\(ts)")
         }
     }
@@ -79,8 +79,8 @@ final class SigningAndCryptoTests: XCTestCase {
         ]
         for (ts, qHex, bHex, expectedDigest) in vectors {
             let res = signer.hashF13(
-                queryDigest: CryptoPrimitives.hexDecode(qHex),
-                bodyDigest: CryptoPrimitives.hexDecode(bHex),
+                query: CryptoPrimitives.hexDecode(qHex),
+                body: CryptoPrimitives.hexDecode(bHex),
                 ts: ts
             )
             XCTAssertEqual(res.count, 20)
@@ -131,7 +131,7 @@ final class SigningAndCryptoTests: XCTestCase {
             let maxLen = min(29, source.count - start)
             for len in 1...maxLen {
                 let slice = source.subdata(in: start..<(start + len))
-                let actual = try MediaCrypto.decrypt(slice, offset: Int64(start), key: nistKey, prepared: prepared)
+                let actual = try MediaCrypto.decrypt(slice, start: Int64(start), key: nistKey, prepared: prepared)
                 XCTAssertEqual(actual, expected.subdata(in: start..<(start + len)), "range \(start)+\(len)")
             }
         }
@@ -153,9 +153,9 @@ final class SigningAndCryptoTests: XCTestCase {
                 MediaCrypto.Sample(start: 26, end: 69, iv: nistIv, encryptedOffset: 21),
             ]
         )
-        XCTAssertEqual(try MediaCrypto.decrypt(source, offset: 0, key: nistKey, prepared: prepared), expected)
+        XCTAssertEqual(try MediaCrypto.decrypt(source, start: 0, key: nistKey, prepared: prepared), expected)
         XCTAssertEqual(
-            try MediaCrypto.decrypt(source.subdata(in: 22..<47), offset: 22, key: nistKey, prepared: prepared),
+            try MediaCrypto.decrypt(source.subdata(in: 22..<47), start: 22, key: nistKey, prepared: prepared),
             expected.subdata(in: 22..<47)
         )
     }
