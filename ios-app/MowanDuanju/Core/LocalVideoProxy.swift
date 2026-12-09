@@ -61,30 +61,27 @@ final class LocalVideoProxy: @unchecked Sendable {
             totalSize: totalSize,
             prepared: prepared
         )
-        stateLock.lock()
-        // Keep only the latest 3 streams in memory to bound RAM usage
-        if slots.count >= 3, let oldest = slots.keys.first {
-            slots.removeValue(forKey: oldest)
+        stateLock.withLock {
+            // Keep only the latest 3 streams in memory to bound RAM usage
+            if slots.count >= 3, let oldest = slots.keys.first {
+                slots.removeValue(forKey: oldest)
+            }
+            slots[token] = slot
         }
-        slots[token] = slot
-        stateLock.unlock()
 
         return URL(string: "http://127.0.0.1:\(listenPort)/stream/\(token).mp4")!
     }
 
     func clearSlots() {
-        stateLock.lock()
-        slots.removeAll()
-        stateLock.unlock()
+        stateLock.withLock {
+            slots.removeAll()
+        }
     }
 
     // MARK: - Loopback Listener
 
     private func ensureListening() async throws -> UInt16 {
-        stateLock.lock()
-        let existingPort = port
-        let existingListener = listener
-        stateLock.unlock()
+        let (existingPort, existingListener) = stateLock.withLock { (port, listener) }
         if existingPort != 0, existingListener != nil { return existingPort }
 
         final class OnceGate: @unchecked Sendable {
@@ -178,9 +175,7 @@ final class LocalVideoProxy: @unchecked Sendable {
             return
         }
         let token = String(path.dropFirst("/stream/".count).dropLast(".mp4".count))
-        stateLock.lock()
-        let slot = slots[token]
-        stateLock.unlock()
+        let slot = stateLock.withLock { slots[token] }
         guard let slot else {
             await sendRaw("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", on: conn)
             return
