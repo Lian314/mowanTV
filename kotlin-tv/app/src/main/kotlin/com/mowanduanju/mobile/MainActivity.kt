@@ -513,6 +513,7 @@ class MainActivity : Activity() {
     private var playerTopBar: LinearLayout? = null
     private var touchRotate: TextView? = null
     private var seekHint: TextView? = null
+    private var boostHint: TextView? = null
     private var persistentBar: ProgressBar? = null
     private lateinit var playbackText: TextView
     private lateinit var progressBar: ProgressBar
@@ -3485,6 +3486,16 @@ class MainActivity : Activity() {
                 visibility = View.GONE
             }
             stage.addView(seekHint, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+            // 极简低存在感长按倍速角标：顶部居中、小号半透明胶囊，仅展示 >>2× / >>3×
+            boostHint = text("", 11f, Color.argb(170, 255, 255, 255)).apply {
+                setPadding(dp(8), dp(2), dp(8), dp(2))
+                setShadowLayer(2f, 0f, 1f, Color.argb(110, 0, 0, 0))
+                background = TvStyle.shape(this@MainActivity, Color.argb(56, 0, 0, 0), Color.TRANSPARENT, radius = 999)
+                isFocusable = false
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+                visibility = View.GONE
+            }
+            stage.addView(boostHint, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
             social.attach(stage)
             playbackStatus = column().apply {
                 gravity = Gravity.END
@@ -4802,6 +4813,11 @@ class MainActivity : Activity() {
             params.rightMargin = side + sRight
             status.layoutParams = params
         }
+        boostHint?.let { hint ->
+            val params = hint.layoutParams as FrameLayout.LayoutParams
+            params.topMargin = maxOf(dp(14), sTop + dp(6))
+            hint.layoutParams = params
+        }
         syncOrientationButtons()
     }
 
@@ -5220,7 +5236,10 @@ class MainActivity : Activity() {
         val boost = MobilePlaybackPolicy.longPressBoostSpeed(library.playbackSpeed)
         longPressBoosting = true
         p.setPlaybackSpeed(boost)
-        showPersistentSeekHint("⏩ ${PlaybackSpeed.label(boost)} 倍速播放中 · 松手恢复")
+        boostHint?.apply {
+            text = ">>${PlaybackSpeed.label(boost)}"
+            visibility = View.VISIBLE
+        }
         if (hud.visibility == View.VISIBLE) updatePlaybackText()
     }
 
@@ -5228,7 +5247,7 @@ class MainActivity : Activity() {
         if (!longPressBoosting) return
         longPressBoosting = false
         player?.setPlaybackSpeed(library.playbackSpeed)
-        hideSeekHint()
+        boostHint?.visibility = View.GONE
         if (screen == "player" && ::hud.isInitialized && hud.visibility == View.VISIBLE) updatePlaybackText()
     }
 
@@ -5926,6 +5945,7 @@ class MainActivity : Activity() {
         touchRotate = null
         panelRotateBtn = null
         seekHint = null
+        boostHint = null
         persistentBar = null
         playbackStatus?.visibility = View.GONE
         playbackStatus = null
