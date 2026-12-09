@@ -1,0 +1,115 @@
+name: Build iOS 26 IPA
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - 'ios-app/**'
+      - '.github/workflows/ios-ipa.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ipa:
+    name: Test & Package iOS 26 / iPadOS 26 IPA
+    runs-on: macos-26
+    timeout-minutes: 35
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Inspect Xcode & SDK versions
+        run: |
+          xcodebuild -version
+          xcodebuild -showsdks
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        working-directory: ios-app
+        run: xcodegen generate
+
+      - name: Run Swift XCTest suite (Signer v5 / Crypto / PlaybackPolicy)
+        working-directory: ios-app
+        run: |
+          SIM_ID=$(python3 - <<'PY'
+          import json, subprocess, sys
+          data = json.loads(subprocess.check_output(["xcrun", "simctl", "list", "devices", "available", "-j"]))
+          candidates = []
+          for runtime, devs in data.get("devices", {}).items():
+              if "iOS" not in runtime:
+                  continue
+              for d in devs:
+                  if d.get("isAvailable") and "iPhone" in d.get("name", ""):
+                      candidates.append((runtime, d["name"], d["udid"]))
+          if not candidates:
+              sys.exit("No available iPhone simulator found")
+          candidates.sort(reverse=True)
+          print(candidates[0][2])
+          PY
+          )
+          echo "Using Simulator UDID: $SIM_ID"
+          xcodebuild test \
+            -project MowanDuanju.xcodeproj \
+            -scheme MowanDuanju \
+            -destination "platform=iOS Simulator,id=$SIM_ID" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO
+
+      - name: Build Unsigned Release iOS App (iPhone + iPad Universal)
+        working-directory: ios-app
+        run: |
+          xcodebuild build \
+            -project MowanDuanju.xcodeproj \
+            -scheme MowanDuanju \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination "generic/platform=iOS" \
+            -derivedDataPath build/DerivedData \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=NO
+
+      - name: Package Unsigned .ipa
+        working-directory: ios-app
+        run: |
+          APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/MowanDuanju.app"
+          test -d "$APP_PATH"
+          test -f "$APP_PATH/MowanDuanju"
+          rm -rf build/ipa_staging build/output
+          mkdir -p build/ipa_staging/Payload build/output
+          cp -R "$APP_PATH" build/ipa_staging/Payload/MowanDuanju.app
+          IPA_NAME="MowanDuanju-iOS26-v0.16.30-unsigned.ipa"
+          (cd build/ipa_staging && zip -r -y "../output/$IPA_NAME" Payload)
+          ls -lh "build/output/$IPA_NAME"
+          shasum -a 256 "build/output/$IPA_NAME" | tee "build/output/$IPA_NAME.sha256"
+
+      - name: Upload IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: MowanDuanju-iOS26-IPA
+          path: |
+            ios-app/build/output/*.ipa
+            ios-app/build/output/*.sha256
+          retention-days: 90
+
+      - name: Publish to GitHub Release (ios-latest)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          IPA_FILE="ios-app/build/output/MowanDuanju-iOS26-v0.16.30-unsigned.ipa"
+          SHA_FILE="ios-app/build/output/MowanDuanju-iOS26-v0.16.30-unsigned.ipa.sha256"
+          NOTES="魔丸短剧 iOS 26 / iPadOS 26 原生通用版（iPhone + iPad Universal，无签 IPA）。支持 AltStore / SideStore / Sideloadly / 巨魔 TrollStore / 爱思助手 / 自签证书安装。"
+          if gh release view ios-latest >/dev/null 2>&1; then
+            gh release upload ios-latest "$IPA_FILE" "$SHA_FILE" --clobber
+            gh release edit ios-latest --title "魔丸短剧 iOS 26 / iPadOS 26 (v0.16.30)" --notes "$NOTES"
+          else
+            gh release create ios-latest "$IPA_FILE" "$SHA_FILE" \
+              --title "魔丸短剧 iOS 26 / iPadOS 26 (v0.16.30)" \
+              --notes "$NOTES"
+          fi

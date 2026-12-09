@@ -1,0 +1,904 @@
+// SPDX-License-Identifier: GPL-3.0-only
+import AVFoundation
+import SwiftUI
+import UIKit
+
+/// Native fullscreen AVPlayer screen with:
+/// - In-process loopback AES-CTR decrypted MP4 streaming
+/// - Exact video-frame top-center minimal translucent `>>2×` / `>>3×` long-press boost
+/// - Vertical swipe DOWN -> next episode, UP -> previous episode (edge-safe)
+/// - Horizontal swipe seek, double-tap play/pause, single-tap HUD toggle
+/// - 60fps rolling danmaku + dual −/+ danmaku settings + episodes + comments
+/// - iPhone & iPad orientation sync + soft 90° Stage Manager / Split View fallback
+struct VideoPlayerView: View {
+    let detail: SeriesDetail
+    let initialEpisodeIndex: Int
+    let initialPositionMs: Int64
+    let palette: InkPalette
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var library = LibraryStore.shared
+    @State private var orientation = OrientationManager.shared
+
+    @State private var episodeIndex: Int
+    @State private var player = AVPlayer()
+    @State private var ladder: StreamLadder?
+    @State private var activeRendition: Rendition?
+    @State private var loading = true
+    @State private var errorMessage: String?
+
+    @State private var isPlaying = false
+    @State private var currentTimeSec: Double = 0
+    @State private var durationSec: Double = 0
+    @State private var scrubbing = false
+    @State private var scrubValue: Double = 0
+
+    @State private var showHUD = true
+    @State private var hudHideTask: Task<Void, Never>?
+    @State private var playbackTask: Task<Void, Never>?
+
+    // Long-press boost & gesture hint state
+    @State private var boostingSpeed: Float?
+    @State private var gestureHint: String?
+    @State private var hintFadeTask: Task<Void, Never>?
+
+    // Rendered video geometry for exact top-of-video anchoring of `>>2×`/`>>3×`
+    @State private var videoRect: CGRect = .zero
+    @State private var presentationSize: CGSize = .zero
+
+    // Danmaku & sheets
+    @State private var danmakuItems: [DanmakuItem] = []
+    @State private var loadedDanmakuWindows = Set<Int64>()
+    @State private var danmakuTask: Task<Void, Never>?
+    @State private var showEpisodes = false
+    @State private var showDanmakuSettings = false
+    @State private var showComments = false
+    @State private var showSpeedPicker = false
+    @State private var showQualityPicker = false
+    @State private var showFramePicker = false
+
+    @State private var timeObserver: Any?
+    @State private var endObserver: NSObjectProtocol?
+
+    init(detail: SeriesDetail, episodeIndex: Int, startPositionMs: Int64 = 0, palette: InkPalette) {
+        self.detail = detail
+        self.initialEpisodeIndex = max(0, min(episodeIndex, max(0, detail.episodes.count - 1)))
+        self.initialPositionMs = startPositionMs
+        self.palette = palette
+        self._episodeIndex = State(initialValue: max(0, min(episodeIndex, max(0, detail.episodes.count - 1))))
+    }
+
+    var body: some View {
+        GeometryReader { outerGeo in
+            let softRotated = orientation.softRotate90
+            let stageW = softRotated ? outerGeo.size.height : outerGeo.size.width
+            let stageH = softRotated ? outerGeo.size.width : outerGeo.size.height
+            let safeTop: CGFloat = softRotated ? outerGeo.safeAreaInsets.trailing : outerGeo.safeAreaInsets.top
+            let safeBottom: CGFloat = softRotated ? outerGeo.safeAreaInsets.leading : outerGeo.safeAreaInsets.bottom
+            let safeLeading: CGFloat = softRotated ? outerGeo.safeAreaInsets.top : outerGeo.safeAreaInsets.leading
+            let safeTrailing: CGFloat = softRotated ? outerGeo.safeAreaInsets.bottom : outerGeo.safeAreaInsets.trailing
+
+            ZStack {
+                Color.black.ignoresSafeArea()
+
+                // Stage (rotates 90° seamlessly if iPad Stage Manager / Split View blocks native orientation)
+                ZStack {
+                    Color.black
+
+                    AVPlayerLayerHost(
+                        player: player,
+                        frameMode: library.frameMode,
+                        onVideoRectChanged: { rect, natural in
+                            videoRect = rect
+                            if natural.width > 0 && natural.height > 0 {
+                                presentationSize = natural
+                            }
+                        }
+                    )
+
+                    DanmakuOverlayView(
+                        items: danmakuItems,
+                        currentTimeMs: Int64(currentTimeSec * 1000.0),
+                        isPlaying: isPlaying,
+                        settings: library.danmaku
+                    )
+                    .padding(.top, max(safeTop, 8))
+
+                    // Native UIKit gesture recognizer layer (zero conflict between tap / double-tap / long-press / seek / swipe-episode)
+                    PlayerGestureHost(
+                        safeTop: safeTop,
+                        safeBottom: safeBottom,
+                        onSingleTap: { toggleHUD() },
+                        onDoubleTap: { togglePlayPause() },
+                        onLongPressStart: { startBoost() },
+                        onLongPressEnd: { stopBoost() },
+                        onSeekDragChanged: { dx, width in
+                            handleSeekDrag(dx: dx, viewWidth: width, commit: false)
+                        },
+                        onSeekDragEnded: { dx, width in
+                            handleSeekDrag(dx: dx, viewWidth: width, commit: true)
+                        },
+                        onEpisodeSwipeChanged: { dy in
+                            handleEpisodeSwipePreview(dy: dy)
+                        },
+                        onEpisodeSwipeEnded: { dx, dy in
+                            handleEpisodeSwipeCommit(dx: dx, dy: dy)
+                        }
+                    )
+
+                    // Minimal translucent >>2× / >>3× badge anchored strictly to TOP-CENTER of actual video frame
+                    if let boost = boostingSpeed {
+                        let contentTop = resolvedVideoTop(stageSize: CGSize(width: stageW, height: stageH), safeTop: safeTop)
+                        VStack {
+                            Text(">>\(PlaybackPolicy.speedLabel(boost))")
+                                .font(.system(size: 11, weight: .regular))
+                                .foregroundStyle(.white.opacity(0.66))
+                                .shadow(color: .black.opacity(0.45), radius: 1.5, x: 0, y: 1)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2)
+                                .background(Color.black.opacity(0.20), in: Capsule())
+                                .padding(.top, contentTop)
+                            Spacer()
+                        }
+                        .allowsHitTesting(false)
+                    }
+
+                    // Center feedback pill for seek / pause / vertical episode swipe
+                    if let hint = gestureHint, boostingSpeed == nil {
+                        Text(hint)
+                            .font(.system(.subheadline, design: .serif, weight: .bold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 9)
+                            .background(Color(hex: 0x101218, opacity: 0.84), in: RoundedRectangle(cornerRadius: 12))
+                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(hex: 0xE0BA6E, opacity: 0.65), lineWidth: 1))
+                            .allowsHitTesting(false)
+                    }
+
+                    // Loading / Error state
+                    if loading {
+                        VStack(spacing: 10) {
+                            ProgressView()
+                                .tint(Color(hex: 0xE0BA6E))
+                                .scaleEffect(1.2)
+                            Text("正在加载第 \(episodeIndex + 1) 集…")
+                                .font(.system(.subheadline, design: .serif))
+                                .foregroundStyle(.white.opacity(0.85))
+                        }
+                        .padding(18)
+                        .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 14))
+                    } else if let errorMessage {
+                        VStack(spacing: 12) {
+                            Image(systemName: "exclamationmark.triangle")
+                                .font(.title2)
+                                .foregroundStyle(Color(hex: 0xE0BA6E))
+                            Text(errorMessage)
+                                .font(.system(.subheadline, design: .serif))
+                                .foregroundStyle(.white)
+                                .multilineTextAlignment(.center)
+                            HStack(spacing: 12) {
+                                Button("立即重试") { loadEpisode(episodeIndex, seekMs: 0) }
+                                    .buttonStyle(.borderedProminent)
+                                    .tint(palette.accent)
+                                Button("返回") { closePlayer() }
+                                    .buttonStyle(.bordered)
+                                    .tint(.white)
+                            }
+                        }
+                        .padding(20)
+                        .background(Color(hex: 0x101218, opacity: 0.90), in: RoundedRectangle(cornerRadius: 16))
+                        .padding(.horizontal, 28)
+                    }
+
+                    // Top & Bottom Liquid Glass HUD
+                    if showHUD {
+                        VStack(spacing: 0) {
+                            topBar(safeTop: safeTop, leading: safeLeading, trailing: safeTrailing)
+                            Spacer()
+                            bottomBar(safeBottom: safeBottom, leading: safeLeading, trailing: safeTrailing)
+                        }
+                        .transition(.opacity)
+                    }
+                }
+                .frame(width: stageW, height: stageH)
+                .rotationEffect(softRotated ? .degrees(90) : .zero)
+                .position(x: outerGeo.size.width / 2, y: outerGeo.size.height / 2)
+            }
+            .onChange(of: outerGeo.size) { _, newSize in
+                orientation.syncFromGeometry(size: newSize)
+            }
+            .onAppear {
+                orientation.syncFromGeometry(size: outerGeo.size)
+            }
+        }
+        .ignoresSafeArea()
+        .statusBarHidden(!showHUD)
+        .persistentSystemOverlays(.hidden)
+        .onAppear {
+            configureAudioSession()
+            installObservers()
+            loadEpisode(initialEpisodeIndex, seekMs: initialPositionMs)
+        }
+        .onDisappear {
+            saveCurrentProgress(completed: false)
+            cleanupObservers()
+            playbackTask?.cancel()
+            danmakuTask?.cancel()
+            hudHideTask?.cancel()
+            player.pause()
+            player.replaceCurrentItem(with: nil)
+            orientation.resetSoftRotation()
+        }
+        .sheet(isPresented: $showEpisodes) {
+            EpisodeSheetView(
+                seriesTitle: detail.series.title,
+                totalEpisodes: detail.episodes.count,
+                currentIndex: episodeIndex,
+                palette: palette
+            ) { chosen in
+                if chosen != episodeIndex {
+                    saveCurrentProgress(completed: false)
+                    loadEpisode(chosen, seekMs: 0)
+                }
+            }
+        }
+        .sheet(isPresented: $showDanmakuSettings) {
+            DanmakuSettingsSheet(settings: $library.danmaku, palette: palette) {
+                danmakuItems.removeAll()
+                loadedDanmakuWindows.removeAll()
+                loadDanmakuIfNeeded(for: Int64(currentTimeSec * 1000))
+            }
+        }
+        .sheet(isPresented: $showComments) {
+            if episodeIndex < detail.episodes.count {
+                CommentsSheetView(
+                    seriesId: detail.series.id,
+                    episodeId: detail.episodes[episodeIndex],
+                    episodeNumber: episodeIndex + 1,
+                    palette: palette
+                )
+            }
+        }
+        .confirmationDialog("选择倍速", isPresented: $showSpeedPicker) {
+            ForEach(PlaybackPolicy.speedOptions, id: \.self) { sp in
+                Button(PlaybackPolicy.speedLabel(sp) + (sp == library.playbackSpeed ? " ✓" : "")) {
+                    library.playbackSpeed = sp
+                    if isPlaying && boostingSpeed == nil { player.rate = sp }
+                }
+            }
+            Button("取消", role: .cancel) {}
+        }
+        .confirmationDialog("选择清晰度", isPresented: $showQualityPicker) {
+            let options = ladder?.availableQualities.isEmpty == false
+                ? ladder!.availableQualities
+                : PlaybackPolicy.qualityOptions
+            ForEach(options, id: \.self) { q in
+                Button("\(q)P" + (q == library.maxQuality ? " ✓" : "")) {
+                    library.maxQuality = q
+                    let posMs = Int64(currentTimeSec * 1000)
+                    loadEpisode(episodeIndex, seekMs: posMs)
+                }
+            }
+            Button("取消", role: .cancel) {}
+        }
+        .confirmationDialog("画面比例", isPresented: $showFramePicker) {
+            ForEach(VideoFrameMode.allCases) { mode in
+                Button(mode.label + (mode == library.frameMode ? " ✓" : "")) {
+                    library.frameMode = mode
+                }
+            }
+            Button("取消", role: .cancel) {}
+        }
+    }
+
+    // MARK: - HUD Subviews
+
+    private func topBar(safeTop: CGFloat, leading: CGFloat, trailing: CGFloat) -> some View {
+        HStack(spacing: 10) {
+            Button {
+                closePlayer()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "chevron.left")
+                    Text("返回")
+                }
+                .font(.system(.subheadline, design: .serif, weight: .bold))
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .mowanGlass(in: Capsule(), interactive: true)
+            }
+
+            Text("\(detail.series.title) · 第 \(episodeIndex + 1) 集")
+                .font(.system(.subheadline, design: .serif, weight: .bold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+
+            Button {
+                orientation.toggleManualOrientation(allowSoftFallback: true)
+                scheduleHUDHide()
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "rectangle.portrait.rotate")
+                    Text(orientation.rotateButtonLabel)
+                }
+                .font(.system(.caption, design: .serif, weight: .bold))
+                .foregroundStyle(Color(hex: 0xF3D792))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .mowanGlass(in: Capsule(), interactive: true, tint: Color(hex: 0xE0BA6E, opacity: 0.16))
+            }
+        }
+        .padding(.top, max(safeTop + 6, 14))
+        .padding(.leading, leading + 14)
+        .padding(.trailing, trailing + 14)
+        .padding(.bottom, 18)
+        .background(
+            LinearGradient(colors: [Color.black.opacity(0.78), Color.black.opacity(0.35), .clear], startPoint: .top, endPoint: .bottom)
+        )
+    }
+
+    private func bottomBar(safeBottom: CGFloat, leading: CGFloat, trailing: CGFloat) -> some View {
+        VStack(spacing: 10) {
+            // Time + Slider
+            HStack(spacing: 10) {
+                Text(formatTime(scrubbing ? scrubValue : currentTimeSec))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.9))
+                Slider(
+                    value: Binding(
+                        get: { scrubbing ? scrubValue : currentTimeSec },
+                        set: { newVal in
+                            scrubbing = true
+                            scrubValue = newVal
+                        }
+                    ),
+                    in: 0...max(1, durationSec),
+                    onEditingChanged: { editing in
+                        if !editing {
+                            seekTo(seconds: scrubValue)
+                            scrubbing = false
+                        }
+                    }
+                )
+                .tint(palette.accent)
+                Text(formatTime(durationSec))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.75))
+            }
+
+            // Primary playback transport + quick actions
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 8) {
+                    hudChip(icon: "backward.end.fill", label: "上一集", disabled: episodeIndex <= 0) {
+                        skipEpisode(-1)
+                    }
+                    hudChip(icon: isPlaying ? "pause.fill" : "play.fill", label: isPlaying ? "暂停" : "播放", highlight: true) {
+                        togglePlayPause()
+                    }
+                    hudChip(icon: "forward.end.fill", label: "下一集", disabled: episodeIndex >= detail.episodes.count - 1) {
+                        skipEpisode(1)
+                    }
+                    hudChip(icon: "list.number", label: "选集") {
+                        showEpisodes = true
+                    }
+                    hudChip(icon: "speedometer", label: PlaybackPolicy.speedLabel(library.playbackSpeed)) {
+                        showSpeedPicker = true
+                    }
+                    hudChip(icon: "sparkles.tv", label: activeRendition?.qualityLabel ?? "\(library.maxQuality)P") {
+                        showQualityPicker = true
+                    }
+                    hudChip(icon: "aspectratio", label: library.frameMode.label) {
+                        showFramePicker = true
+                    }
+                    hudChip(icon: "captions.bubble", label: library.danmaku.enabled ? "弹幕开" : "弹幕关") {
+                        showDanmakuSettings = true
+                    }
+                    hudChip(icon: "text.bubble", label: "评论") {
+                        showComments = true
+                    }
+                    hudChip(
+                        icon: library.isFavorite(detail.series.id) ? "heart.fill" : "heart",
+                        label: library.isFavorite(detail.series.id) ? "已藏" : "收藏"
+                    ) {
+                        library.toggleFavorite(detail.series)
+                    }
+                }
+            }
+        }
+        .padding(.top, 18)
+        .padding(.leading, leading + 14)
+        .padding(.trailing, trailing + 14)
+        .padding(.bottom, max(safeBottom + 10, 18))
+        .background(
+            LinearGradient(colors: [.clear, Color.black.opacity(0.62), Color.black.opacity(0.88)], startPoint: .top, endPoint: .bottom)
+        )
+    }
+
+    private func hudChip(
+        icon: String,
+        label: String,
+        highlight: Bool = false,
+        disabled: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button {
+            action()
+            scheduleHUDHide()
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: icon)
+                    .font(.caption.weight(.semibold))
+                Text(label)
+                    .font(.system(.caption, design: .serif, weight: .semibold))
+            }
+            .foregroundStyle(highlight ? Color(hex: 0xF3D792) : .white)
+            .padding(.horizontal, 11)
+            .padding(.vertical, 8)
+            .mowanGlass(in: Capsule(), interactive: true, tint: highlight ? palette.accent.opacity(0.35) : nil)
+        }
+        .disabled(disabled)
+        .opacity(disabled ? 0.35 : 1.0)
+    }
+
+    // MARK: - Playback Engine
+
+    private func configureAudioSession() {
+        let session = AVAudioSession.sharedInstance()
+        try? session.setCategory(.playback, mode: .moviePlayback, options: [.allowAirPlay])
+        try? session.setActive(true)
+    }
+
+    private func installObservers() {
+        let interval = CMTime(seconds: 0.25, preferredTimescale: 600)
+        timeObserver = player.addPeriodicTimeObserver(forInterval: interval, queue: .main) { time in
+            Task { @MainActor in
+                let sec = time.seconds
+                if sec.isFinite && sec >= 0 && !scrubbing {
+                    currentTimeSec = sec
+                }
+                if let dur = player.currentItem?.duration.seconds, dur.isFinite && dur > 0 {
+                    durationSec = dur
+                    loadDanmakuIfNeeded(for: Int64(currentTimeSec * 1000))
+                }
+                isPlaying = player.timeControlStatus == .playing || player.rate > 0
+            }
+        }
+        endObserver = NotificationCenter.default.addObserver(
+            forName: .AVPlayerItemDidPlayToEndTime,
+            object: nil,
+            queue: .main
+        ) { note in
+            guard let item = note.object as? AVPlayerItem, item === player.currentItem else { return }
+            Task { @MainActor in
+                saveCurrentProgress(completed: true)
+                if library.autoNext && episodeIndex + 1 < detail.episodes.count {
+                    loadEpisode(episodeIndex + 1, seekMs: 0)
+                } else {
+                    isPlaying = false
+                    showHUD = true
+                }
+            }
+        }
+    }
+
+    private func cleanupObservers() {
+        if let obs = timeObserver {
+            player.removeTimeObserver(obs)
+            timeObserver = nil
+        }
+        if let end = endObserver {
+            NotificationCenter.default.removeObserver(end)
+            endObserver = nil
+        }
+    }
+
+    private func loadEpisode(_ index: Int, seekMs: Int64) {
+        guard index >= 0 && index < detail.episodes.count else { return }
+        stopBoost()
+        playbackTask?.cancel()
+        danmakuTask?.cancel()
+        episodeIndex = index
+        loading = true
+        errorMessage = nil
+        currentTimeSec = Double(seekMs) / 1000.0
+        durationSec = 0
+        danmakuItems = []
+        loadedDanmakuWindows = []
+        videoRect = .zero
+        presentationSize = .zero
+
+        let epId = detail.episodes[index]
+        playbackTask = Task {
+            do {
+                let fetchedLadder = try await ContentAPI.shared.streamLadder(episodeId: epId)
+                guard !Task.isCancelled else { return }
+                guard let chosen = fetchedLadder.select(maxQuality: library.maxQuality) else {
+                    throw ContentAPI.APIError.message("本集暂无可播清晰度")
+                }
+                let localURL = try await LocalVideoProxy.shared.prepareStream(for: chosen)
+                guard !Task.isCancelled else { return }
+
+                await MainActor.run {
+                    self.ladder = fetchedLadder
+                    self.activeRendition = chosen
+                    let item = AVPlayerItem(url: localURL)
+                    player.replaceCurrentItem(with: item)
+                    if seekMs > 1000 {
+                        player.seek(to: CMTime(value: seekMs, timescale: 1000))
+                    }
+                    player.playImmediately(atRate: library.playbackSpeed)
+                    self.isPlaying = true
+                    self.loading = false
+                    scheduleHUDHide()
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    self.loading = false
+                    self.errorMessage = error.localizedDescription
+                    self.showHUD = true
+                }
+            }
+        }
+    }
+
+    private func loadDanmakuIfNeeded(for positionMs: Int64) {
+        guard library.danmaku.enabled, durationSec > 1, episodeIndex < detail.episodes.count else { return }
+        let bucket = (positionMs / 60_000) * 60_000
+        guard !loadedDanmakuWindows.contains(bucket) else { return }
+        loadedDanmakuWindows.insert(bucket)
+        let epId = detail.episodes[episodeIndex]
+        let durMs = max(bucket + 1000, Int64(durationSec * 1000))
+        danmakuTask = Task {
+            guard let window = try? await ContentAPI.shared.timedDanmaku(
+                seriesId: detail.series.id,
+                episodeId: epId,
+                startMs: bucket,
+                durationMs: durMs
+            ) else { return }
+            await MainActor.run {
+                let existing = Set(danmakuItems.map(\.id))
+                let fresh = window.items.filter { !existing.contains($0.id) }
+                danmakuItems.append(contentsOf: fresh)
+            }
+        }
+    }
+
+    // MARK: - Gestures & Video-Top Geometry
+
+    private func resolvedVideoTop(stageSize: CGSize, safeTop: CGFloat) -> CGFloat {
+        let layerTop: CGFloat = (videoRect.height > 10 && library.frameMode == .fit) ? max(0, videoRect.minY) : 0
+        let formulaTop = PlaybackPolicy.videoContentTop(
+            stageSize: stageSize,
+            videoSize: presentationSize,
+            frameMode: library.frameMode
+        )
+        let videoTop = library.frameMode == .fit ? max(layerTop, formulaTop) : 0
+        let maxTop = max(0, stageSize.height - 36)
+        return min(maxTop, max(videoTop + 4, safeTop + 4))
+    }
+
+    private func toggleHUD() {
+        withAnimation(.easeInOut(duration: 0.2)) {
+            showHUD.toggle()
+        }
+        if showHUD { scheduleHUDHide() }
+    }
+
+    private func scheduleHUDHide() {
+        hudHideTask?.cancel()
+        hudHideTask = Task {
+            try? await Task.sleep(for: .seconds(4.5))
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                if isPlaying && !scrubbing && !showEpisodes && !showDanmakuSettings && !showComments {
+                    withAnimation(.easeInOut(duration: 0.25)) { showHUD = false }
+                }
+            }
+        }
+    }
+
+    private func togglePlayPause() {
+        if isPlaying {
+            player.pause()
+            isPlaying = false
+            saveCurrentProgress(completed: false)
+            flashHint("❚❚ 已暂停")
+        } else {
+            player.playImmediately(atRate: library.playbackSpeed)
+            isPlaying = true
+            flashHint("▶ 继续播放")
+            scheduleHUDHide()
+        }
+    }
+
+    private func startBoost() {
+        guard isPlaying, !loading, errorMessage == nil else { return }
+        let boost = PlaybackPolicy.longPressBoostSpeed(currentSpeed: library.playbackSpeed)
+        boostingSpeed = boost
+        player.rate = boost
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+    }
+
+    private func stopBoost() {
+        guard boostingSpeed != nil else { return }
+        boostingSpeed = nil
+        if isPlaying {
+            player.rate = library.playbackSpeed
+        }
+    }
+
+    private func handleSeekDrag(dx: CGFloat, viewWidth: CGFloat, commit: Bool) {
+        guard durationSec > 0, viewWidth > 0 else { return }
+        if !scrubbing {
+            scrubbing = true
+            scrubValue = currentTimeSec
+        }
+        let deltaSec = Double(dx / viewWidth) * min(durationSec, 180.0)
+        let target = max(0, min(durationSec, scrubValue + deltaSec))
+        let sign = deltaSec >= 0 ? "+" : "−"
+        if commit {
+            scrubbing = false
+            seekTo(seconds: target)
+            flashHint("\(formatTime(target)) / \(formatTime(durationSec))")
+        } else {
+            hintFadeTask?.cancel()
+            gestureHint = "\(formatTime(target)) / \(formatTime(durationSec))  (\(sign)\(Int(abs(deltaSec)))s)"
+        }
+    }
+
+    private func handleEpisodeSwipePreview(dy: CGFloat) {
+        let dir = dy > 0 ? 1 : -1
+        let target = episodeIndex + dir
+        let reached = abs(dy) >= 64
+        hintFadeTask?.cancel()
+        if target >= 0 && target < detail.episodes.count {
+            if dir > 0 {
+                gestureHint = reached ? "↓ 松手下一集 · 第 \(target + 1) 集" : "↓ 下滑切换下一集"
+            } else {
+                gestureHint = reached ? "↑ 松手上一集 · 第 \(target + 1) 集" : "↑ 上滑切换上一集"
+            }
+        } else {
+            gestureHint = dir > 0 ? "↓ 已经是最后一集" : "↑ 已经是第一集"
+        }
+    }
+
+    private func handleEpisodeSwipeCommit(dx: CGFloat, dy: CGFloat) {
+        gestureHint = nil
+        let dir = PlaybackPolicy.verticalEpisodeSwipeDirection(dx: dx, dy: dy, threshold: 64)
+        guard dir != 0 else { return }
+        skipEpisode(dir)
+    }
+
+    private func skipEpisode(_ direction: Int) {
+        let target = episodeIndex + direction
+        guard target >= 0 && target < detail.episodes.count else {
+            flashHint(direction < 0 ? "已经是第一集" : "已经是最后一集")
+            return
+        }
+        saveCurrentProgress(completed: false)
+        flashHint(direction > 0 ? "↓ 下一集 · 第 \(target + 1) 集" : "↑ 上一集 · 第 \(target + 1) 集")
+        loadEpisode(target, seekMs: 0)
+    }
+
+    private func seekTo(seconds: Double) {
+        let clamped = max(0, min(durationSec, seconds))
+        currentTimeSec = clamped
+        player.seek(to: CMTime(seconds: clamped, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    private func flashHint(_ text: String) {
+        hintFadeTask?.cancel()
+        gestureHint = text
+        hintFadeTask = Task {
+            try? await Task.sleep(for: .milliseconds(950))
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(.easeOut(duration: 0.2)) { gestureHint = nil }
+            }
+        }
+    }
+
+    private func saveCurrentProgress(completed: Bool) {
+        guard episodeIndex < detail.episodes.count else { return }
+        let entry = WatchProgress(
+            series: detail.series,
+            episodeId: detail.episodes[episodeIndex],
+            episodeIndex: episodeIndex,
+            positionMs: Int64(currentTimeSec * 1000),
+            durationMs: Int64(durationSec * 1000),
+            completed: completed,
+            updatedAt: Int64(Date().timeIntervalSince1970 * 1000)
+        )
+        library.recordProgress(entry)
+    }
+
+    private func closePlayer() {
+        saveCurrentProgress(completed: false)
+        orientation.resetSoftRotation()
+        dismiss()
+    }
+
+    private func formatTime(_ sec: Double) -> String {
+        guard sec.isFinite && sec >= 0 else { return "00:00" }
+        let total = Int(sec)
+        return String(format: "%02d:%02d", total / 60, total % 60)
+    }
+}
+
+// MARK: - AVPlayerLayer Host (Exposes Exact Rendered videoRect!)
+
+private struct AVPlayerLayerHost: UIViewRepresentable {
+    let player: AVPlayer
+    let frameMode: VideoFrameMode
+    let onVideoRectChanged: (CGRect, CGSize) -> Void
+
+    func makeUIView(context: Context) -> PlayerLayerUIView {
+        let view = PlayerLayerUIView()
+        view.playerLayer.player = player
+        view.onVideoRectChanged = onVideoRectChanged
+        applyGravity(to: view.playerLayer)
+        return view
+    }
+
+    func updateUIView(_ uiView: PlayerLayerUIView, context: Context) {
+        if uiView.playerLayer.player !== player {
+            uiView.playerLayer.player = player
+        }
+        uiView.onVideoRectChanged = onVideoRectChanged
+        applyGravity(to: uiView.playerLayer)
+        uiView.emitVideoRect()
+    }
+
+    private func applyGravity(to layer: AVPlayerLayer) {
+        switch frameMode {
+        case .fit: layer.videoGravity = .resizeAspect
+        case .zoom: layer.videoGravity = .resizeAspectFill
+        case .fill: layer.videoGravity = .resize
+        }
+    }
+
+    final class PlayerLayerUIView: UIView {
+        override static var layerClass: AnyClass { AVPlayerLayer.self }
+        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+        var onVideoRectChanged: ((CGRect, CGSize) -> Void)?
+        private var rectObservation: NSKeyValueObservation?
+        private var lastRect: CGRect = .zero
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            backgroundColor = .black
+            rectObservation = playerLayer.observe(\.videoRect, options: [.new]) { [weak self] _, _ in
+                DispatchQueue.main.async { self?.emitVideoRect() }
+            }
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            emitVideoRect()
+        }
+
+        func emitVideoRect() {
+            let rect = playerLayer.videoRect
+            let natural = playerLayer.player?.currentItem?.presentationSize ?? .zero
+            if rect != lastRect || natural.width > 0 {
+                lastRect = rect
+                onVideoRectChanged?(rect, natural)
+            }
+        }
+    }
+}
+
+// MARK: - Native UIKit Multi-Gesture Recognizer Overlay (Zero Gesture Conflict)
+
+private struct PlayerGestureHost: UIViewRepresentable {
+    let safeTop: CGFloat
+    let safeBottom: CGFloat
+    let onSingleTap: () -> Void
+    let onDoubleTap: () -> Void
+    let onLongPressStart: () -> Void
+    let onLongPressEnd: () -> Void
+    let onSeekDragChanged: (CGFloat, CGFloat) -> Void
+    let onSeekDragEnded: (CGFloat, CGFloat) -> Void
+    let onEpisodeSwipeChanged: (CGFloat) -> Void
+    let onEpisodeSwipeEnded: (CGFloat, CGFloat) -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
+
+    func makeUIView(context: Context) -> UIView {
+        let view = UIView()
+        view.backgroundColor = .clear
+        let coord = context.coordinator
+
+        let doubleTap = UITapGestureRecognizer(target: coord, action: #selector(Coordinator.handleDoubleTap))
+        doubleTap.numberOfTapsRequired = 2
+
+        let singleTap = UITapGestureRecognizer(target: coord, action: #selector(Coordinator.handleSingleTap))
+        singleTap.numberOfTapsRequired = 1
+        singleTap.require(toFail: doubleTap)
+
+        let longPress = UILongPressGestureRecognizer(target: coord, action: #selector(Coordinator.handleLongPress(_:)))
+        longPress.minimumPressDuration = 0.35
+        longPress.allowableMovement = 20
+
+        let pan = UIPanGestureRecognizer(target: coord, action: #selector(Coordinator.handlePan(_:)))
+        pan.maximumNumberOfTouches = 1
+        pan.delegate = coord
+
+        view.addGestureRecognizer(doubleTap)
+        view.addGestureRecognizer(singleTap)
+        view.addGestureRecognizer(longPress)
+        view.addGestureRecognizer(pan)
+        return view
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {
+        context.coordinator.parent = self
+    }
+
+    final class Coordinator: NSObject, UIGestureRecognizerDelegate {
+        var parent: PlayerGestureHost
+        private var panMode: Int = 0 // 0=none, 1=seek, 2=episode
+        private var verticalSafe = false
+
+        init(parent: PlayerGestureHost) { self.parent = parent }
+
+        @objc func handleSingleTap() { parent.onSingleTap() }
+        @objc func handleDoubleTap() { parent.onDoubleTap() }
+
+        @objc func handleLongPress(_ gr: UILongPressGestureRecognizer) {
+            switch gr.state {
+            case .began:
+                parent.onLongPressStart()
+            case .ended, .cancelled, .failed:
+                parent.onLongPressEnd()
+            default:
+                break
+            }
+        }
+
+        @objc func handlePan(_ gr: UIPanGestureRecognizer) {
+            guard let view = gr.view else { return }
+            let t = gr.translation(in: view)
+            switch gr.state {
+            case .began:
+                panMode = 0
+                let loc = gr.location(in: view)
+                verticalSafe = PlaybackPolicy.isSafeVerticalSwipeOrigin(
+                    startY: loc.y,
+                    viewHeight: view.bounds.height,
+                    topEdge: max(44, parent.safeTop + 18),
+                    bottomEdge: max(44, parent.safeBottom + 18)
+                )
+            case .changed:
+                if panMode == 0 {
+                    if verticalSafe && abs(t.y) > 22 && abs(t.y) > abs(t.x) * 1.15 {
+                        panMode = 2
+                    } else if abs(t.x) > 22 && abs(t.x) >= abs(t.y) {
+                        panMode = 1
+                    }
+                }
+                if panMode == 1 {
+                    parent.onSeekDragChanged(t.x, view.bounds.width)
+                } else if panMode == 2 {
+                    parent.onEpisodeSwipeChanged(t.y)
+                }
+            case .ended:
+                if panMode == 1 {
+                    parent.onSeekDragEnded(t.x, view.bounds.width)
+                } else if panMode == 2 {
+                    parent.onEpisodeSwipeEnded(t.x, t.y)
+                }
+                panMode = 0
+            case .cancelled, .failed:
+                panMode = 0
+            default:
+                break
+            }
+        }
+    }
+}

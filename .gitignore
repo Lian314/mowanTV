@@ -12,6 +12,16 @@ local.properties
 *.jks
 *.keystore
 keystore.properties
+*.p12
+*.mobileprovision
+*.cer
+
+# Xcode & iOS build outputs
+ios-app/build/
+ios-app/*.xcodeproj/
+DerivedData/
+*.xcarchive
+*.ipa
 
 # IDE & OS
 .idea/
