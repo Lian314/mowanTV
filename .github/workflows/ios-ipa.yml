@@ -81,6 +81,10 @@ jobs:
           APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/MowanDuanju.app"
           test -d "$APP_PATH"
           test -f "$APP_PATH/MowanDuanju"
+          echo "=== Verifying built Info.plist (must preserve UILaunchScreen & CFBundleDisplayName) ==="
+          plutil -p "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :UILaunchScreen" "$APP_PATH/Info.plist"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleDisplayName" "$APP_PATH/Info.plist"
           rm -rf build/ipa_staging build/output
           mkdir -p build/ipa_staging/Payload build/output
           cp -R "$APP_PATH" build/ipa_staging/Payload/MowanDuanju.app

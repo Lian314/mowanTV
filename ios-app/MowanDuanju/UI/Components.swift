@@ -48,32 +48,35 @@ struct CachedCoverImage: View {
     @State private var image: UIImage?
 
     var body: some View {
-        ZStack {
-            LinearGradient(
-                colors: [palette.raised, palette.surface],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-            if let image {
-                Image(uiImage: image)
-                    .resizable()
-                    .scaledToFill()
-                    .transition(.opacity.animation(.easeOut(duration: 0.18)))
-            } else {
-                Image(systemName: "film")
-                    .font(.title3)
-                    .foregroundStyle(palette.muted.opacity(0.35))
+        Color.clear
+            .overlay {
+                ZStack {
+                    LinearGradient(
+                        colors: [palette.raised, palette.surface],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    )
+                    if let image {
+                        Image(uiImage: image)
+                            .resizable()
+                            .scaledToFill()
+                            .transition(.opacity.animation(.easeOut(duration: 0.18)))
+                    } else {
+                        Image(systemName: "film")
+                            .font(.title3)
+                            .foregroundStyle(palette.muted.opacity(0.35))
+                    }
+                }
             }
-        }
-        .clipped()
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .task(id: urlString) {
-            if let hit = PosterImageCache.shared.cached(urlString) {
-                image = hit
-            } else {
-                image = await PosterImageCache.shared.fetch(urlString)
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+            .task(id: urlString) {
+                if let hit = PosterImageCache.shared.cached(urlString) {
+                    image = hit
+                } else {
+                    image = await PosterImageCache.shared.fetch(urlString)
+                }
             }
-        }
     }
 }
 
@@ -83,21 +86,25 @@ struct InkBackdropView: View {
     let palette: InkPalette
 
     var body: some View {
-        ZStack {
-            palette.background
-            Image(palette.backdropAsset)
-                .resizable()
-                .scaledToFill()
-                .opacity(palette.isLight ? 0.30 : 0.44)
-            LinearGradient(
-                colors: [
-                    palette.background.opacity(palette.isLight ? 0.35 : 0.42),
-                    palette.background.opacity(palette.isLight ? 0.62 : 0.72),
-                    palette.background.opacity(palette.isLight ? 0.85 : 0.90),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
+        GeometryReader { geo in
+            ZStack {
+                palette.background
+                Image(palette.backdropAsset)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .clipped()
+                    .opacity(palette.isLight ? 0.30 : 0.44)
+                LinearGradient(
+                    colors: [
+                        palette.background.opacity(palette.isLight ? 0.35 : 0.42),
+                        palette.background.opacity(palette.isLight ? 0.62 : 0.72),
+                        palette.background.opacity(palette.isLight ? 0.85 : 0.90),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
         }
         .ignoresSafeArea()
         .allowsHitTesting(false)

@@ -89,83 +89,85 @@ struct HomeView: View {
         let featured = items.first
         let bannerHeight: CGFloat = hSize == .regular ? 228 : 186
 
-        return ZStack(alignment: .bottomLeading) {
-            Image(palette.heroAsset)
-                .resizable()
-                .scaledToFill()
-                .frame(maxWidth: .infinity)
-                .frame(height: bannerHeight)
-                .clipped()
+        return Color.clear
+            .frame(maxWidth: .infinity)
+            .frame(height: bannerHeight)
+            .overlay {
+                Image(palette.heroAsset)
+                    .resizable()
+                    .scaledToFill()
+            }
+            .overlay {
+                LinearGradient(
+                    colors: [
+                        Color.black.opacity(palette.isLight ? 0.14 : 0.20),
+                        Color.black.opacity(palette.isLight ? 0.56 : 0.78),
+                    ],
+                    startPoint: .top,
+                    endPoint: .bottom
+                )
+            }
+            .overlay(alignment: .bottomLeading) {
+                HStack(alignment: .bottom, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack(spacing: 8) {
+                            Image("BrandMark")
+                                .resizable()
+                                .scaledToFit()
+                                .frame(width: 28, height: 28)
+                                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                            Image("BrandTitleDark")
+                                .resizable()
+                                .scaledToFit()
+                                .frame(height: 24)
+                        }
 
-            LinearGradient(
-                colors: [
-                    Color.black.opacity(palette.isLight ? 0.14 : 0.20),
-                    Color.black.opacity(palette.isLight ? 0.56 : 0.78),
-                ],
-                startPoint: .top,
-                endPoint: .bottom
-            )
-
-            HStack(alignment: .bottom, spacing: 14) {
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) {
-                        Image("BrandMark")
-                            .resizable()
-                            .scaledToFit()
-                            .frame(width: 28, height: 28)
-                            .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-                        Image("BrandTitleDark")
-                            .resizable()
-                            .scaledToFit()
-                            .frame(height: 24)
+                        if let featured {
+                            Text(featured.title)
+                                .font(.system(hSize == .regular ? .title2 : .headline, design: .serif, weight: .bold))
+                                .foregroundStyle(.white)
+                                .lineLimit(1)
+                            if !featured.tags.isEmpty {
+                                Text(featured.tags)
+                                    .font(.caption)
+                                    .foregroundStyle(.white.opacity(0.82))
+                                    .lineLimit(1)
+                            }
+                        } else {
+                            Text("水墨短剧 · 随时开演")
+                                .font(.system(.headline, design: .serif, weight: .bold))
+                                .foregroundStyle(.white)
+                        }
                     }
+
+                    Spacer(minLength: 8)
 
                     if let featured {
-                        Text(featured.title)
-                            .font(.system(hSize == .regular ? .title2 : .headline, design: .serif, weight: .bold))
+                        Button {
+                            onSelectSeries(featured)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: "play.fill")
+                                Text("立即追剧")
+                            }
+                            .font(.system(.subheadline, design: .serif, weight: .bold))
                             .foregroundStyle(.white)
-                            .lineLimit(1)
-                        if !featured.tags.isEmpty {
-                            Text(featured.tags)
-                                .font(.caption)
-                                .foregroundStyle(.white.opacity(0.82))
-                                .lineLimit(1)
+                            .padding(.horizontal, 16)
+                            .padding(.vertical, 10)
+                            .background(palette.accent, in: Capsule())
+                            .overlay(Capsule().stroke(palette.accentSecondary.opacity(0.8), lineWidth: 1))
                         }
-                    } else {
-                        Text("水墨短剧 · 随时开演")
-                            .font(.system(.headline, design: .serif, weight: .bold))
-                            .foregroundStyle(.white)
+                        .buttonStyle(.plain)
                     }
                 }
-
-                Spacer(minLength: 8)
-
-                if let featured {
-                    Button {
-                        onSelectSeries(featured)
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "play.fill")
-                            Text("立即追剧")
-                        }
-                        .font(.system(.subheadline, design: .serif, weight: .bold))
-                        .foregroundStyle(.white)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                        .background(palette.accent, in: Capsule())
-                        .overlay(Capsule().stroke(palette.accentSecondary.opacity(0.8), lineWidth: 1))
-                    }
-                    .buttonStyle(.plain)
-                }
+                .padding(hSize == .regular ? 22 : 16)
             }
-            .padding(hSize == .regular ? 22 : 16)
-        }
-        .frame(height: bannerHeight)
-        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 18, style: .continuous)
-                .stroke(palette.outline.opacity(0.65), lineWidth: 1)
-        )
+            .clipped()
+            .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .stroke(palette.outline.opacity(0.65), lineWidth: 1)
+            )
     }
 
     // MARK: - Continue Watching Rail

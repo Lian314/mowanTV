@@ -25,41 +25,38 @@ struct SeriesDetailView: View {
     private let pageSize = 20
 
     var body: some View {
-        ZStack {
-            InkBackdropView(palette: palette)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 22) {
+                headerCard
 
-            ScrollView {
-                VStack(alignment: .leading, spacing: 22) {
-                    headerCard
-
-                    if loading && detail == nil {
-                        ProgressView("正在展开分集目录…")
-                            .tint(palette.accentSecondary)
-                            .foregroundStyle(palette.muted)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 48)
-                    } else if let errorMessage, detail == nil {
-                        InkEmptyState(
-                            icon: "exclamationmark.triangle",
-                            title: "剧集详情加载失败",
-                            message: errorMessage,
-                            actionTitle: "重试",
-                            palette: palette
-                        ) {
-                            Task { await loadData() }
-                        }
-                    } else if let detail {
-                        if !related.isEmpty {
-                            relatedSection
-                        }
-                        episodesSection(detail: detail)
+                if loading && detail == nil {
+                    ProgressView("正在展开分集目录…")
+                        .tint(palette.accentSecondary)
+                        .foregroundStyle(palette.muted)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 48)
+                } else if let errorMessage, detail == nil {
+                    InkEmptyState(
+                        icon: "exclamationmark.triangle",
+                        title: "剧集详情加载失败",
+                        message: errorMessage,
+                        actionTitle: "重试",
+                        palette: palette
+                    ) {
+                        Task { await loadData() }
                     }
+                } else if let detail {
+                    if !related.isEmpty {
+                        relatedSection
+                    }
+                    episodesSection(detail: detail)
                 }
-                .padding(.horizontal, hSize == .regular ? 28 : 16)
-                .padding(.top, 12)
-                .padding(.bottom, 36)
             }
+            .padding(.horizontal, hSize == .regular ? 28 : 16)
+            .padding(.top, 12)
+            .padding(.bottom, 36)
         }
+        .background { InkBackdropView(palette: palette) }
         .navigationTitle(detail?.series.title ?? series.title)
         .navigationBarTitleDisplayMode(.inline)
         .task(id: series.id) {
