@@ -1,0 +1,100 @@
+import java.util.Properties
+
+plugins {
+    id("com.android.application")
+    kotlin("android")
+}
+
+val legacyAudio = providers.gradleProperty("legacyAudio").map { it.toBooleanStrict() }.getOrElse(false)
+if (!legacyAudio) layout.buildDirectory.set(file("build/platform"))
+
+val signingProperties =
+    Properties().apply {
+        val config = rootProject.file("keystore.properties")
+        if (config.exists()) config.inputStream().use { load(it) }
+    }
+
+fun signingValue(env: String, key: String): String? =
+    System.getenv(env) ?: signingProperties.getProperty(key)
+
+android {
+    namespace = "com.mowanduanju.tv"
+    compileSdk = 36
+    defaultConfig {
+        applicationId = "com.mowanduanju.tv"
+        testInstrumentationRunner = "com.mowanduanju.tv.LivePlaybackInstrumentation"
+        manifestPlaceholders["appLabel"] = "魔丸短剧 TV"
+        minSdk = 21
+        if (!legacyAudio) minSdk = 23
+        buildConfigField("boolean", "LEGACY_AUDIO", legacyAudio.toString())
+        targetSdk = 36
+        versionCode = System.getenv("MOWAN_VERSION_CODE")?.toInt() ?: 51
+        versionName = System.getenv("MOWAN_VERSION_NAME") ?: "0.16.30"
+    }
+    splits {
+        abi {
+            isEnable = !legacyAudio
+            reset()
+            include("armeabi-v7a", "arm64-v8a")
+            isUniversalApk = true
+        }
+    }
+    buildFeatures { buildConfig = true }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+        unitTests.all {
+            if (!legacyAudio) it.systemProperty("robolectric.enabledSdks", (23..36).joinToString(","))
+            it.systemProperty(
+                "robolectric.dependency.repo.url",
+                "https://repo.maven.apache.org/maven2",
+            )
+        }
+    }
+    signingConfigs {
+        create("delivery") {
+            storeFile = signingValue("MOWAN_KEYSTORE", "storeFile")?.let { rootProject.file(it) }
+            storePassword = signingValue("MOWAN_STORE_PASSWORD", "storePassword")
+            keyAlias = signingValue("MOWAN_KEY_ALIAS", "keyAlias")
+            keyPassword = signingValue("MOWAN_KEY_PASSWORD", "keyPassword")
+        }
+    }
+    buildTypes {
+        getByName("debug") {
+            applicationIdSuffix = ".debug"
+            versionNameSuffix = "-debug"
+            manifestPlaceholders["appLabel"] = "魔丸短剧 TV"
+        }
+        getByName("release") {
+            signingConfig = signingConfigs.getByName("delivery")
+            isMinifyEnabled = true
+            proguardFiles(
+                getDefaultProguardFile("proguard-android-optimize.txt"),
+                "proguard-rules.pro",
+            )
+        }
+    }
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+        isCoreLibraryDesugaringEnabled = true
+    }
+    kotlinOptions { jvmTarget = "17" }
+    packaging { resources.excludes += setOf("META-INF/versions/**", "META-INF/*.kotlin_module") }
+}
+
+dependencies {
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
+    testImplementation("org.robolectric:robolectric:4.14.1") {
+        exclude(group = "org.robolectric", module = "nativeruntime-dist-compat")
+    }
+    implementation("androidx.core:core:1.8.0")
+    implementation("com.google.zxing:core:3.5.3")
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
+    implementation("com.squareup.okhttp3:okhttp:4.12.0")
+    if (legacyAudio) implementation(project(":decoder-ffmpeg"))
+    implementation(project(":core")) { exclude(group = "org.json") }
+    implementation("androidx.media3:media3-exoplayer:1.8.0")
+    implementation("androidx.media3:media3-exoplayer-hls:1.8.0")
+    implementation("androidx.media3:media3-ui:1.8.0")
+}

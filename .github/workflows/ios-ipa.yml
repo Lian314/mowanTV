@@ -1,10 +1,11 @@
-name: Build iOS 26 IPA
+name: Build iOS 26 IPA & Sync Release
 
 on:
   push:
     branches: [ main ]
     paths:
-      - 'ios-app/**'
+      - 'ios/**'
+      - 'releases/*.apk'
       - '.github/workflows/ios-ipa.yml'
   workflow_dispatch:
 
@@ -30,11 +31,11 @@ jobs:
         run: brew install xcodegen
 
       - name: Generate Xcode project
-        working-directory: ios-app
+        working-directory: ios
         run: xcodegen generate
 
       - name: Run Swift XCTest suite (Signer v5 / Crypto / PlaybackPolicy)
-        working-directory: ios-app
+        working-directory: ios
         run: |
           SIM_ID=$(python3 - <<'PY'
           import json, subprocess, sys
@@ -61,7 +62,7 @@ jobs:
             CODE_SIGNING_REQUIRED=NO
 
       - name: Build Unsigned Release iOS App (iPhone + iPad Universal)
-        working-directory: ios-app
+        working-directory: ios
         run: |
           xcodebuild build \
             -project MowanDuanju.xcodeproj \
@@ -75,8 +76,8 @@ jobs:
             CODE_SIGN_IDENTITY="" \
             AD_HOC_CODE_SIGNING_ALLOWED=NO
 
-      - name: Package Unsigned .ipa
-        working-directory: ios-app
+      - name: Package Unsigned .ipa & Verify Info.plist
+        working-directory: ios
         run: |
           APP_PATH="build/DerivedData/Build/Products/Release-iphoneos/MowanDuanju.app"
           test -d "$APP_PATH"
@@ -88,7 +89,7 @@ jobs:
           rm -rf build/ipa_staging build/output
           mkdir -p build/ipa_staging/Payload build/output
           cp -R "$APP_PATH" build/ipa_staging/Payload/MowanDuanju.app
-          IPA_NAME="MowanDuanju-iOS26-v0.16.30-unsigned.ipa"
+          IPA_NAME="mowan-duanju-ios-v0.16.30-universal-unsigned.ipa"
           (cd build/ipa_staging && zip -r -y "../output/$IPA_NAME" Payload)
           ls -lh "build/output/$IPA_NAME"
           shasum -a 256 "build/output/$IPA_NAME" | tee "build/output/$IPA_NAME.sha256"
@@ -98,22 +99,39 @@ jobs:
         with:
           name: MowanDuanju-iOS26-IPA
           path: |
-            ios-app/build/output/*.ipa
-            ios-app/build/output/*.sha256
+            ios/build/output/*.ipa
+            ios/build/output/*.sha256
           retention-days: 90
 
-      - name: Publish to GitHub Release (ios-latest)
+      - name: Publish Unified 3-Platform GitHub Release (v0.16.30)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          IPA_FILE="ios-app/build/output/MowanDuanju-iOS26-v0.16.30-unsigned.ipa"
-          SHA_FILE="ios-app/build/output/MowanDuanju-iOS26-v0.16.30-unsigned.ipa.sha256"
-          NOTES="魔丸短剧 iOS 26 / iPadOS 26 原生通用版（iPhone + iPad Universal，无签 IPA）。支持 AltStore / SideStore / Sideloadly / 巨魔 TrollStore / 爱思助手 / 自签证书安装。"
-          if gh release view ios-latest >/dev/null 2>&1; then
-            gh release upload ios-latest "$IPA_FILE" "$SHA_FILE" --clobber
-            gh release edit ios-latest --title "魔丸短剧 iOS 26 / iPadOS 26 (v0.16.30)" --notes "$NOTES"
+          TAG="v0.16.30"
+          TITLE="魔丸短剧 v0.16.30（iOS/iPadOS · Android 手机/折叠屏 · Android TV）"
+          IPA_FILE="ios/build/output/mowan-duanju-ios-v0.16.30-universal-unsigned.ipa"
+          IPA_SHA="ios/build/output/mowan-duanju-ios-v0.16.30-universal-unsigned.ipa.sha256"
+          MOBILE_APK="releases/mowan-duanju-android-mobile-v0.16.30-universal.apk"
+          TV_APK="releases/mowan-duanju-android-tv-v0.16.30-universal.apk"
+
+          FILES=("$IPA_FILE" "$IPA_SHA")
+          [ -f "$MOBILE_APK" ] && FILES+=("$MOBILE_APK")
+          [ -f "$TV_APK" ] && FILES+=("$TV_APK")
+
+          NOTES=$(cat <<'EOF'
+          ## 魔丸短剧 v0.16.30 三端统一发布
+
+          | 平台 | 安装包 | 说明 |
+          | --- | --- | --- |
+          | **iOS / iPadOS 26+**（iPhone / iPad） | `mowan-duanju-ios-v0.16.30-universal-unsigned.ipa` | 无签通用包，支持 AltStore / SideStore / Sideloadly / 爱思助手 / 巨魔 / 自签安装 |
+          | **Android 手机 / 折叠屏**（Android 6.0+） | `mowan-duanju-android-mobile-v0.16.30-universal.apk` | 已签名通用版（`arm64-v8a` / `armeabi-v7a`），含长按 2×/3× 倍速、上滑下一集/下滑上一集、折叠屏大屏无缝旋转 |
+          | **Android TV 电视遥控版**（Android 6.0+） | `mowan-duanju-android-tv-v0.16.30-universal.apk` | 已签名通用版，水墨书法大屏 UI + Leanback TV 横幅 + 遥控方向键全链路焦点适配 |
+          EOF
+          )
+
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${FILES[@]}" --clobber
+            gh release edit "$TAG" --title "$TITLE" --notes "$NOTES" --latest
           else
-            gh release create ios-latest "$IPA_FILE" "$SHA_FILE" \
-              --title "魔丸短剧 iOS 26 / iPadOS 26 (v0.16.30)" \
-              --notes "$NOTES"
+            gh release create "$TAG" "${FILES[@]}" --title "$TITLE" --notes "$NOTES" --latest
           fi

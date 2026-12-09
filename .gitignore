@@ -2,10 +2,10 @@
 .gradle/
 .kotlin/
 build/
-kotlin-tv/.gradle/
-kotlin-tv/.kotlin/
-kotlin-tv/build/
-kotlin-tv/*/build/
+android/.gradle/
+android/.kotlin/
+android/build/
+android/*/build/
 local.properties
 
 # Signing secrets (never commit!)
@@ -17,8 +17,8 @@ keystore.properties
 *.cer
 
 # Xcode & iOS build outputs
-ios-app/build/
-ios-app/*.xcodeproj/
+ios/build/
+ios/*.xcodeproj/
 DerivedData/
 *.xcarchive
 *.ipa

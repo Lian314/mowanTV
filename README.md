@@ -5,50 +5,69 @@
 <h1 align="center">魔丸短剧</h1>
 
 <p align="center">
-  东方水墨书法风格原生短剧客户端 · Android（手机 / 折叠屏） & iOS 26 / iPadOS 26（iPhone / iPad）双端原生适配
+  东方水墨书法风格原生短剧客户端 · iOS / iPadOS 26 · Android 手机 / 折叠屏 · Android TV 三端统一仓库
 </p>
 
-## 特性一览
+## 三端下载（GitHub Releases）
 
-- **新中式水墨视觉系统 + iOS 26 Liquid Glass**：默认跟随系统深浅色（深色「玄墨鎏金」/ 浅色「宣纸山水」），顶部一键切换明暗主题，另内置徽墨夜山、青绿千里、墨竹松烟、月白素笺等主题；iOS 26 / iPadOS 26 自动启用原生液态玻璃播控条与悬浮标签栏。
-- **全形态响应式排版**：
-  - **Android (`kotlin-tv/`)**：适配小屏手机、大屏直板机、折叠屏（折叠态 & 展开大屏）及横竖屏安全区。
-  - **iOS / iPadOS (`ios-app/`)**：iPhone 底部悬浮 TabView + 紧凑单栏详情；iPad 原生 `NavigationSplitView` 侧边栏 + 双栏详情与多列海报网格，完整支持分屏多任务与台前调度（Stage Manager）。
-- **横竖屏自由切换 + 90° 无缝软旋转兜底**：支持手动一键横竖屏切换，并实时同步物理重力旋转；在折叠屏展开态或 iPad 分屏/台前调度限制系统旋转时，自动启用应用内 90° 软旋转（不断流、手势与安全区同步映射）。
-- **丝滑手势播控**：
-  - **长按倍速**：当前倍速 `< 2×` 时长按触发 **2×**，当前倍速 `≥ 2×` 时长按触发 **3×**，并在**视频实际画面的居中顶部贴边**显示极简轻透明 `>>2×` / `>>3×` 提示，松手自动恢复；
-  - **上下滑切集**：画面 **上滑下一集**、**下滑上一集**（自动避开系统边缘手势）；
-  - **横滑调进度 / 双击暂停播放 / 单击呼出控制栏**。
-- **弹幕与观剧生态**：60fps 滚动弹幕 + 独立 `−` / `+`（`‹` / `›`）双按钮弹幕设置面板、选集、多档清晰度、剧集评论、本机收藏与观看历史、自动连播。
-- **纯净零打扰**：无开屏广告、无内置自动更新弹窗、无后台常驻服务、iOS 端零第三方依赖（纯原生 `SwiftUI` + `AVFoundation` + 本地回环加密解密流代理）。
+前往最新统一发布页 **[Releases (`v0.16.30`)](https://github.com/Lian314/mowanTV/releases/latest)** 一站下载三端安装包：
 
-## 下载安装
+| 平台 | 包名 | 安装包 |
+| --- | --- | --- |
+| **iOS 26 / iPadOS 26**（iPhone / iPad 通用） | `com.mowanduanju.ios` | `mowan-duanju-ios-v0.16.30-universal-unsigned.ipa`（无签，支持 AltStore / SideStore / Sideloadly / 巨魔 / 爱思助手 / 自签） |
+| **Android 手机 / 折叠屏**（Android 6.0+） | `com.mowanduanju.mobile` | [mowan-duanju-android-mobile-v0.16.30-universal.apk](releases/mowan-duanju-android-mobile-v0.16.30-universal.apk) |
+| **Android TV 电视遥控版**（Android 6.0+） | `com.mowanduanju.tv` | [mowan-duanju-android-tv-v0.16.30-universal.apk](releases/mowan-duanju-android-tv-v0.16.30-universal.apk) |
 
-### Android 版（手机 / 折叠屏）
-最新通用签名 Release APK（支持 `arm64-v8a` / `armeabi-v7a`，Android 6.0+）：
-- [releases/mowan-duanju-v0.16.30-universal.apk](releases/mowan-duanju-v0.16.30-universal.apk)
+## 仓库架构
 
-### iOS 26 / iPadOS 26 版（iPhone / iPad Universal）
-通过 GitHub Actions `macos-26` + Xcode 26 云端自动运行 `XCTest` 并打包无签通用 `.ipa`：
-- **GitHub Releases 直接下载**：[Releases (`ios-latest`)](https://github.com/Lian314/mowanTV/releases/tag/ios-latest)
-- **GitHub Actions 构建产物**：[Actions — Build iOS 26 IPA](https://github.com/Lian314/mowanTV/actions/workflows/ios-ipa.yml)
+```text
+mowanTV/
+├── android/                   # 统一 Android 多模块 Gradle 工程（共享协议与流媒体解密内核）
+│   ├── core/                  # 共享核心模块 (com.mowanduanju.core)：片源、V5 验签、SM3/AES-CTR 解密、弹幕评论
+│   ├── decoder-ffmpeg/        # 共享音频软解模块
+│   ├── app-mobile/            # Android 手机 / 折叠屏版 (com.mowanduanju.mobile · 魔丸短剧)
+│   └── app-tv/                # Android TV 电视遥控版 (com.mowanduanju.tv · 魔丸短剧 TV)
+├── ios/                       # 原生 SwiftUI iOS 26 / iPadOS 26 通用版 (com.mowanduanju.ios · 魔丸短剧)
+│   ├── MowanDuanju/           # Core / Player / State / UI / Assets.xcassets
+│   ├── MowanDuanjuTests/      # 15 项加密、V5 签名契约与播控策略单测
+│   └── project.yml            # XcodeGen 工程声明
+├── releases/                  # 本地构建的安卓双端签名通用 APK
+├── assets/                    # 品牌展示素材
+└── .github/workflows/
+    └── ios-ipa.yml            # macOS 26 云端自动运行 Swift XCTest、打包 IPA 并同步三端 Release
+```
 
-> iOS 无签 `.ipa` 可使用 **AltStore / SideStore / Sideloadly / 爱思助手 / 巨魔（TrollStore）/ 个人开发者自签证书** 安装到 iPhone 与 iPad。
+## 核心特性
+
+- **新中式水墨视觉 + iOS 26 Liquid Glass**：玄墨鎏金（深色）/ 宣纸山水（浅色）等 6 套水墨主题，三端统一水墨哪吒图标与书法题签；iOS 26 自动启用原生液态玻璃播控与导航。
+- **全形态原生交互**：
+  - **iPhone / iPad (`ios/`)**：iPhone 悬浮底栏；iPad 原生 `NavigationSplitView` 侧边栏与双栏详情，支持分屏与台前调度；纯原生 `AVPlayer` + 本地回环加密解密代理 + 60/120Hz ProMotion 弹幕。
+  - **Android 手机 / 折叠屏 (`android/app-mobile/`)**：全尺寸直板机与折叠屏展开态适配，支持手动横竖屏切换 + 折叠大屏 90° 无缝软旋转兜底。
+  - **Android TV (`android/app-tv/`)**：大屏水墨书卷导航、Leanback TV 桌面横幅、遥控器方向键全链路焦点控制与扫码搜索/伴机投控。
+- **移动端手势播控（iOS & Android 手机版一致）**：
+  - 长按倍速：`< 2× → 2×`、`≥ 2× → 3×`，极简轻透明 `>>2×` / `>>3×` 紧贴**视频实际画面居中顶部**；
+  - 上下滑切集：**上滑下一集**、**下滑上一集**（自动避开系统边缘手势）；
+  - 独立 `−` / `+` 双按钮弹幕设置面板、选集、多清晰度与剧集评论。
+- **纯净零打扰**：三端均无开屏广告、无内置自动更新弹窗、无后台常驻服务。
 
 ## 本地构建与测试
 
-### Android (`kotlin-tv/`)
-配置本地签名文件 `kotlin-tv/keystore.properties` 后：
+### Android（手机版 + TV 版）
+在 `android/` 下配置本机签名文件 `android/keystore.properties`（已被 `.gitignore` 忽略，切勿提交）后：
+
 ```bash
-cd kotlin-tv
-./gradlew :core:test :app:testDebugUnitTest
-./gradlew :app:assembleRelease
+cd android
+# 运行共享核心、手机版与 TV 版单元测试
+./gradlew :core:test :app-mobile:testDebugUnitTest :app-tv:testDebugUnitTest
+# 同时打包手机版与 TV 版签名 Release APK
+./gradlew :app-mobile:assembleRelease :app-tv:assembleRelease
 ```
 
-### iOS / iPadOS (`ios-app/`)
+### iOS / iPadOS (`ios/`)
 需要 macOS + Xcode 16/26 与 [XcodeGen](https://github.com/yonaskolb/XcodeGen)：
+
 ```bash
-cd ios-app
+cd ios
 brew install xcodegen
 xcodegen generate
 open MowanDuanju.xcodeproj
