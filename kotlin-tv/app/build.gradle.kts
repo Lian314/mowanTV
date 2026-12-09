@@ -18,18 +18,18 @@ fun signingValue(env: String, key: String): String? =
     System.getenv(env) ?: signingProperties.getProperty(key)
 
 android {
-    namespace = "com.hongguotv.nativeapp"
+    namespace = "com.mowanduanju.mobile"
     compileSdk = 36
     defaultConfig {
         applicationId = "com.mowanduanju.mobile"
-        testInstrumentationRunner = "com.hongguotv.nativeapp.LivePlaybackInstrumentation"
+        testInstrumentationRunner = "com.mowanduanju.mobile.LivePlaybackInstrumentation"
         manifestPlaceholders["appLabel"] = "魔丸短剧"
         minSdk = 21
         if (!legacyAudio) minSdk = 23
         buildConfigField("boolean", "LEGACY_AUDIO", legacyAudio.toString())
         targetSdk = 36
-        versionCode = System.getenv("HONGGUOTV_VERSION_CODE")?.toInt() ?: 51
-        versionName = System.getenv("HONGGUOTV_VERSION_NAME") ?: "0.16.30"
+        versionCode = System.getenv("MOWAN_VERSION_CODE")?.toInt() ?: 51
+        versionName = System.getenv("MOWAN_VERSION_NAME") ?: "0.16.30"
     }
     // Publish explicit ARM installer choices plus a universal updater fallback.
     splits {
@@ -54,10 +54,10 @@ android {
     }
     signingConfigs {
         create("delivery") {
-            storeFile = signingValue("HONGGUOTV_KEYSTORE", "storeFile")?.let { file(it) }
-            storePassword = signingValue("HONGGUOTV_STORE_PASSWORD", "storePassword")
-            keyAlias = signingValue("HONGGUOTV_KEY_ALIAS", "keyAlias")
-            keyPassword = signingValue("HONGGUOTV_KEY_PASSWORD", "keyPassword")
+            storeFile = signingValue("MOWAN_KEYSTORE", "storeFile")?.let { file(it) }
+            storePassword = signingValue("MOWAN_STORE_PASSWORD", "storePassword")
+            keyAlias = signingValue("MOWAN_KEY_ALIAS", "keyAlias")
+            keyPassword = signingValue("MOWAN_KEY_PASSWORD", "keyPassword")
         }
     }
     buildTypes {
