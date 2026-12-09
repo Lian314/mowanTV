@@ -195,11 +195,16 @@ object TvStyle {
     fun heightDp(context: Context): Float =
         context.resources.displayMetrics.heightPixels / context.resources.displayMetrics.density
 
-    fun isPortrait(context: Context): Boolean {
-        val cfg = context.resources.configuration
-        return cfg.orientation == Configuration.ORIENTATION_PORTRAIT ||
-            context.resources.displayMetrics.heightPixels >= context.resources.displayMetrics.widthPixels
+    fun isPortrait(context: Context): Boolean = when (context.resources.configuration.orientation) {
+        Configuration.ORIENTATION_PORTRAIT -> true
+        Configuration.ORIENTATION_LANDSCAPE -> false
+        else -> context.resources.configuration.screenHeightDp >= context.resources.configuration.screenWidthDp
     }
+
+    fun isLandscape(context: Context): Boolean = !isPortrait(context)
+
+    fun isLargeScreen(context: Context): Boolean =
+        context.resources.configuration.smallestScreenWidthDp >= 600
 
     fun isPhoneLayout(context: Context): Boolean = minOf(widthDp(context), heightDp(context)) < 600f
 

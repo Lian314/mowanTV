@@ -436,11 +436,21 @@ class MainActivity : Activity() {
     }
     private lateinit var root: FrameLayout
     private var baseContainer: LinearLayout? = null
+    private var baseRotateBtn: TextView? = null
+    private var panelRotateBtn: TextView? = null
+    private var playerStage: FrameLayout? = null
     private var safeLeft = 0
     private var safeTop = 0
     private var safeRight = 0
     private var safeBottom = 0
     private var manualBrowseLandscape: Boolean? = null
+    private var softPlayerRotate90 = false
+    private var softBrowseRotate90 = false
+    private var lastOsLandscape = false
+    private var pendingOrientationVerify: Runnable? = null
+    private var longPressBoosting = false
+    private var lastRootW = 0
+    private var lastRootH = 0
     private var lastNightMode = 0
     private var generation = 0
     private var screen = "catalog"
@@ -692,6 +702,7 @@ class MainActivity : Activity() {
     override fun onCreate(state: Bundle?) {
         super.onCreate(state)
         lastNightMode = resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+        lastOsLandscape = currentIsLandscape()
         TvStyle.load(this)
         ContentRepository.deviceStore = PreferencesPlayerDeviceStore(
             getSharedPreferences("native-player-device", MODE_PRIVATE)
@@ -707,20 +718,33 @@ class MainActivity : Activity() {
         library = Library(this)
         artwork = ArtworkLoader(this)
         tvTools = TvTools(this)
-        root = FrameLayout(this).apply { background = TvVisual.backdrop(this@MainActivity) }
+        root = FrameLayout(this).apply {
+            background = TvVisual.backdrop(this@MainActivity)
+            clipChildren = false
+            clipToPadding = false
+        }
         ViewCompat.setOnApplyWindowInsetsListener(root) { _, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
             safeLeft = bars.left
             safeTop = bars.top
             safeRight = bars.right
             safeBottom = bars.bottom
-            catalogShell?.applySafeInsets(safeLeft, safeTop, safeRight, safeBottom)
+            applyCatalogShellInsets()
             applyBaseContainerInsets()
             if (screen == "player" && ::hud.isInitialized) fitPlaybackOverlay()
             insets
         }
-        root.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
-            if (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop) applyVideoRotation()
+        root.addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
+            val w = right - left
+            val h = bottom - top
+            if (w > 0 && h > 0 && (w != lastRootW || h != lastRootH)) {
+                lastRootW = w
+                lastRootH = h
+                applyStageRotation()
+                applyVideoRotation()
+                if (screen == "player" && ::hud.isInitialized) fitPlaybackOverlay()
+                syncOrientationButtons()
+            }
         }
         setContentView(root)
         ViewCompat.requestApplyInsets(root)
@@ -834,23 +858,35 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun effectiveSafeInsets(softRotated: Boolean): IntArray =
+        if (softRotated) intArrayOf(safeTop, safeRight, safeBottom, safeLeft)
+        else intArrayOf(safeLeft, safeTop, safeRight, safeBottom)
+
+    private fun applyCatalogShellInsets() {
+        val insets = effectiveSafeInsets(softBrowseRotate90)
+        catalogShell?.applySafeInsets(insets[0], insets[1], insets[2], insets[3])
+    }
+
     private fun applyBaseContainerInsets() {
         val c = baseContainer ?: return
+        val insets = effectiveSafeInsets(softBrowseRotate90)
         val side = dp(if (TvStyle.isNarrowWidth(this)) 14 else 22)
         val top = dp(if (TvStyle.isNarrowWidth(this)) 10 else 14)
         val bot = dp(12)
-        c.setPadding(side + safeLeft, top + safeTop, side + safeRight, bot + safeBottom)
+        c.setPadding(side + insets[0], top + insets[1], side + insets[2], bot + insets[3])
     }
 
     // 创建页面公共容器；清除旧视图后自动适配状态栏/挖孔屏安全区，顶部内置返回与手动横竖屏旋转按钮。
     private fun base(title: String? = null): LinearLayout {
         catalogShell = null
+        playerStage = null
+        baseRotateBtn = null
         root.removeAllViews()
         root.background = TvVisual.backdrop(this)
         val container = column()
         baseContainer = container
         applyBaseContainerInsets()
-        root.addView(container, FrameLayout.LayoutParams(-1, -1))
+        root.addView(container, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
         if (title != null) {
             val heading = row().apply { setPadding(0, 0, 0, dp(8)) }
             addButton(heading, "‹ 返回") { goBack() }
@@ -863,7 +899,8 @@ class MainActivity : Activity() {
                 },
                 lp(0, dp(40)).apply { weight = 1f },
             )
-            val rotateBtn = button(if (TvStyle.isPortrait(this)) "横屏" else "竖屏") { toggleManualOrientation() }.apply {
+            val label = MobilePlaybackPolicy.rotateButtonLabel(effectiveIsLandscape())
+            val rotateBtn = button(label) { toggleManualOrientation() }.apply {
                 textSize = 13f
                 setTextColor(TvStyle.accentSecondary)
                 typeface = TvStyle.serifBold
@@ -874,11 +911,14 @@ class MainActivity : Activity() {
                     FutureIcons.drawable(this@MainActivity, R.drawable.ic_act_rotate, dp(16), TvStyle.accentSecondary),
                     null, null, null,
                 )
-                contentDescription = "手动切换横竖屏"
+                contentDescription = "手动切换$label"
             }
+            baseRotateBtn = rotateBtn
             heading.addView(rotateBtn, lp(-2, -2))
             container.addView(heading)
         }
+        applyStageRotation()
+        syncOrientationButtons()
         return container
     }
 
@@ -1211,14 +1251,18 @@ class MainActivity : Activity() {
             toggleOrientation = { toggleManualOrientation() },
         ) { next -> switchTab(next) }.also {
             baseContainer = null
+            baseRotateBtn = null
+            playerStage = null
             root.removeAllViews()
             root.background = TvVisual.backdrop(this)
-            it.applySafeInsets(safeLeft, safeTop, safeRight, safeBottom)
-            root.addView(it, FrameLayout.LayoutParams(-1, -1))
             catalogShell = it
+            applyCatalogShellInsets()
+            root.addView(it, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+            applyStageRotation()
         }
         shell.clearBody()
         shell.select(tab)
+        syncOrientationButtons()
         nav.addAll(shell.navigation)
         val container = shell.body
         if (tab != 0 && tab != 8 && foreground && library.isLoaded && !favoriteMonitor.running)
@@ -3140,6 +3184,8 @@ class MainActivity : Activity() {
         automaticNext: Boolean = false,
         recreateView: Boolean = false,
     ) {
+        stopLongPressBoost()
+        softBrowseRotate90 = false
         val keepOverlayHidden = screen == "player" && !panel && hud.visibility != View.VISIBLE
         val restoreControls = automaticNext && panel && !playError
         val restoreTouchControls = touchControls
@@ -3161,8 +3207,9 @@ class MainActivity : Activity() {
         var playbackStarted = android.os.SystemClock.elapsedRealtime()
         val keepRecoveryStatus = recovering || (screen == "player" && playError && index == episodeIndex)
         val reuse =
-            screen == "player" && player != null && playerView != null && (!playError || recovering) && !recreateView
-                && ((playerView?.videoSurfaceView is TextureView) == VideoRotation.usesTexture(library.videoRotation))
+            screen == "player" && player != null && playerView != null && playerStage?.parent === root &&
+                (!playError || recovering) && !recreateView &&
+                ((playerView?.videoSurfaceView is TextureView) == needsTextureSurface())
         library.setWatched(data.series.id, false)
         val selectedIndex = index.coerceIn(0, data.episodes.lastIndex)
         if (
@@ -3222,7 +3269,7 @@ class MainActivity : Activity() {
             main.removeCallbacks(hideHud)
             main.removeCallbacks(seekRunnable)
             pendingSeek = null
-        } else releasePlayer(keepPrepared = pending != null)
+        } else releasePlayer(keepPrepared = pending != null, preserveSoftRotation = screen == "player")
         artwork.cancelPage(clearMemory = true)
         playbackHttp = claimedHttp
         video = prefetched?.video
@@ -3264,11 +3311,21 @@ class MainActivity : Activity() {
         prefetchAttemptAt = 0
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (!reuse) {
+            baseContainer = null
+            baseRotateBtn = null
+            catalogShell = null
             root.removeAllViews()
             root.setBackgroundColor(Color.BLACK)
+            val stage = FrameLayout(this).apply {
+                setBackgroundColor(Color.BLACK)
+                clipChildren = false
+                clipToPadding = false
+            }
+            playerStage = stage
+            root.addView(stage, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
             val view =
-                (if (VideoRotation.usesTexture(library.videoRotation))
-                    layoutInflater.inflate(R.layout.video_player, root, false) as PlayerView else PlayerView(this)).apply {
+                (if (needsTextureSurface())
+                    layoutInflater.inflate(R.layout.video_player, stage, false) as PlayerView else PlayerView(this)).apply {
                     useController = false
                     resizeMode = frameResizeMode()
                     setKeepContentOnPlayerReset(true)
@@ -3276,17 +3333,22 @@ class MainActivity : Activity() {
                     setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
                     isFocusable = false
                     var dragStartX = 0f
+                    var dragStartY = 0f
                     var dragOriginPos = 0L
-                    var draggingSeek = false
+                    var verticalOriginSafe = false
+                    // 0=无手势, 1=横滑调进度, 2=纵滑切集(下滑下一集/上滑上一集), 3=长按倍速
+                    var gestureMode = 0
                     val gesture = GestureDetector(
                         this@MainActivity,
                         object : GestureDetector.SimpleOnGestureListener() {
                             override fun onDown(e: MotionEvent): Boolean = true
                             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                                if (gestureMode != 0 || longPressBoosting) return false
                                 toggleTouchControls()
                                 return true
                             }
                             override fun onDoubleTap(e: MotionEvent): Boolean {
+                                if (gestureMode != 0 || longPressBoosting) return false
                                 if (!this@MainActivity.foreground || screen != "player" || playerModalOpen() || playError) return false
                                 val nextPlay = !(player?.playWhenReady ?: requestedAutoplay)
                                 episodePanel?.dismiss()
@@ -3294,49 +3356,119 @@ class MainActivity : Activity() {
                                 showSeekHint(if (nextPlay) "▶ 继续播放" else "❚❚ 已暂停")
                                 return true
                             }
+                            override fun onLongPress(e: MotionEvent) {
+                                if (gestureMode != 0 || longPressBoosting) return
+                                if (!this@MainActivity.foreground || screen != "player" || playerModalOpen() || episodePanel != null || playError || !playbackReady) return
+                                if (player?.playWhenReady != true) return
+                                gestureMode = 3
+                                parent?.requestDisallowInterceptTouchEvent(true)
+                                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                                startLongPressBoost()
+                            }
                         },
                     )
-                    setOnTouchListener { _, event ->
+                    setOnTouchListener { touchedView, event ->
+                        when (event.actionMasked) {
+                            MotionEvent.ACTION_DOWN -> {
+                                gestureMode = 0
+                                dragStartX = event.x
+                                dragStartY = event.y
+                                dragOriginPos = currentPosition()
+                                val insets = effectiveSafeInsets(softPlayerRotate90)
+                                verticalOriginSafe = MobilePlaybackPolicy.isSafeVerticalSwipeOrigin(
+                                    startY = dragStartY,
+                                    viewHeight = touchedView.height,
+                                    topEdgePx = maxOf(dp(44), insets[1] + dp(18)),
+                                    bottomEdgePx = maxOf(dp(44), insets[3] + dp(18)),
+                                )
+                            }
+                        }
                         val handled = gesture.onTouchEvent(event)
-                        if (this@MainActivity.foreground && screen == "player" && !playerModalOpen() && !playError && playbackReady) {
-                            when (event.actionMasked) {
-                                MotionEvent.ACTION_DOWN -> {
-                                    dragStartX = event.x
-                                    dragOriginPos = currentPosition()
-                                    draggingSeek = false
-                                }
-                                MotionEvent.ACTION_MOVE -> {
+                        when (event.actionMasked) {
+                            MotionEvent.ACTION_MOVE -> {
+                                if (gestureMode != 3 && this@MainActivity.foreground && screen == "player" && !playerModalOpen() && episodePanel == null) {
                                     val dx = event.x - dragStartX
-                                    if (!draggingSeek && abs(dx) > dp(24)) draggingSeek = true
-                                    if (draggingSeek) {
-                                        val duration = player?.duration?.coerceAtLeast(0L) ?: 0L
-                                        if (duration > 0) {
-                                            val deltaMs = ((dx / resources.displayMetrics.widthPixels) * minOf(duration, 180_000L)).toLong()
-                                            val target = (dragOriginPos + deltaMs).coerceIn(0L, duration)
-                                            val sign = if (deltaMs >= 0) "+" else "−"
-                                            showSeekHint("${formatTime(target)} / ${formatTime(duration)}  (${sign}${abs(deltaMs) / 1000}s)")
+                                    val dy = event.y - dragStartY
+                                    if (gestureMode == 0) {
+                                        if (verticalOriginSafe && (detail?.episodes?.size ?: 0) > 1 &&
+                                            abs(dy) > dp(24) && abs(dy) > abs(dx) * 1.15f
+                                        ) {
+                                            gestureMode = 2
+                                            touchedView.parent?.requestDisallowInterceptTouchEvent(true)
+                                        } else if (!playError && playbackReady && abs(dx) > dp(24) && abs(dx) >= abs(dy)) {
+                                            gestureMode = 1
+                                            touchedView.parent?.requestDisallowInterceptTouchEvent(true)
                                         }
                                     }
-                                }
-                                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                                    if (draggingSeek) {
-                                        draggingSeek = false
+                                    if (gestureMode == 1) {
                                         val duration = player?.duration?.coerceAtLeast(0L) ?: 0L
-                                        if (duration > 0 && event.actionMasked == MotionEvent.ACTION_UP) {
-                                            val dx = event.x - dragStartX
-                                            val deltaMs = ((dx / resources.displayMetrics.widthPixels) * minOf(duration, 180_000L)).toLong()
+                                        val viewWidth = touchedView.width.coerceAtLeast(1)
+                                        if (duration > 0) {
+                                            val deltaMs = ((dx / viewWidth) * minOf(duration, 180_000L)).toLong()
                                             val target = (dragOriginPos + deltaMs).coerceIn(0L, duration)
-                                            seekTo(target)
+                                            val sign = if (deltaMs >= 0) "+" else "−"
+                                            showPersistentSeekHint("${formatTime(target)} / ${formatTime(duration)}  (${sign}${abs(deltaMs) / 1000}s)")
+                                        }
+                                    } else if (gestureMode == 2) {
+                                        val threshold = dp(64).toFloat()
+                                        val previewDir = if (dy > 0f) 1 else -1
+                                        val total = detail?.episodes?.size ?: 0
+                                        val targetIndex = episodeIndex + previewDir
+                                        val reached = abs(dy) >= threshold
+                                        val hint = if (targetIndex in 0 until total) {
+                                            if (previewDir > 0) {
+                                                if (reached) "↓ 松手下一集 · 第 ${targetIndex + 1} 集" else "↓ 下滑切换下一集"
+                                            } else {
+                                                if (reached) "↑ 松手上一集 · 第 ${targetIndex + 1} 集" else "↑ 上滑切换上一集"
+                                            }
+                                        } else {
+                                            if (previewDir > 0) "↓ 已经是最后一集" else "↑ 已经是第一集"
+                                        }
+                                        showPersistentSeekHint(hint)
+                                    }
+                                }
+                            }
+                            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                                val mode = gestureMode
+                                gestureMode = 0
+                                touchedView.parent?.requestDisallowInterceptTouchEvent(false)
+                                if (mode == 3 || longPressBoosting) {
+                                    stopLongPressBoost()
+                                } else if (mode == 1) {
+                                    hideSeekHint()
+                                    val duration = player?.duration?.coerceAtLeast(0L) ?: 0L
+                                    val viewWidth = touchedView.width.coerceAtLeast(1)
+                                    if (duration > 0 && event.actionMasked == MotionEvent.ACTION_UP && !playError && playbackReady) {
+                                        val dx = event.x - dragStartX
+                                        val deltaMs = ((dx / viewWidth) * minOf(duration, 180_000L)).toLong()
+                                        val target = (dragOriginPos + deltaMs).coerceIn(0L, duration)
+                                        seekTo(target)
+                                    }
+                                } else if (mode == 2) {
+                                    hideSeekHint()
+                                    if (event.actionMasked == MotionEvent.ACTION_UP && this@MainActivity.foreground && screen == "player") {
+                                        val dir = MobilePlaybackPolicy.verticalEpisodeSwipeDirection(
+                                            dx = event.x - dragStartX,
+                                            dy = event.y - dragStartY,
+                                            thresholdPx = dp(64).toFloat(),
+                                        )
+                                        if (dir != 0) {
+                                            val total = detail?.episodes?.size ?: 0
+                                            val targetIndex = episodeIndex + dir
+                                            if (targetIndex in 0 until total) {
+                                                showSeekHint(if (dir > 0) "↓ 下一集 · 第 ${targetIndex + 1} 集" else "↑ 上一集 · 第 ${targetIndex + 1} 集")
+                                            }
+                                            skipEpisode(dir)
                                         }
                                     }
                                 }
                             }
                         }
-                        handled || draggingSeek
+                        handled || gestureMode != 0 || longPressBoosting
                     }
                 }
             playerView = view
-            root.addView(view, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+            stage.addView(view, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
             view.post { if (playerView === view) applyVideoRotation() }
             persistentBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
                 max = 1000
@@ -3345,14 +3477,15 @@ class MainActivity : Activity() {
                 importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 visibility = View.GONE
             }
-            root.addView(persistentBar, FrameLayout.LayoutParams(-1, dp(3), Gravity.BOTTOM))
-            seekHint = text("", 18f, Color.WHITE).apply {
-                setPadding(dp(10), dp(4), dp(10), dp(4))
-                background = rounded(Color.argb(150, 11, 15, 21))
+            stage.addView(persistentBar, FrameLayout.LayoutParams(-1, dp(3), Gravity.BOTTOM))
+            seekHint = text("", 15.5f, Color.WHITE).apply {
+                typeface = TvStyle.serifBold
+                setPadding(dp(16), dp(9), dp(16), dp(9))
+                background = TvStyle.shape(this@MainActivity, Color.argb(210, 16, 18, 24), Color.argb(180, 224, 186, 110), radius = 12)
                 visibility = View.GONE
             }
-            root.addView(seekHint, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
-            social.attach(root)
+            stage.addView(seekHint, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+            social.attach(stage)
             playbackStatus = column().apply {
                 gravity = Gravity.END
                 playbackClock = TextClock(this@MainActivity).apply {
@@ -3370,7 +3503,7 @@ class MainActivity : Activity() {
                     visibility = View.GONE
                 }.also { addView(it, lp(-2, -2)) }
             }.also { status ->
-                root.addView(status, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
+                stage.addView(status, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END))
             }
             // 顶部悬浮水墨栏：返回 + 剧名 + 醒目手动横竖屏旋转按钮（自动避开状态栏与挖孔屏）
             val topBar = row().apply {
@@ -3397,7 +3530,8 @@ class MainActivity : Activity() {
                     typeface = TvStyle.serifBold
                 }
             topBar.addView(playbackTitle, lp(0, -2).apply { weight = 1f; rightMargin = dp(10) })
-            touchRotate = button(if (currentIsLandscape()) "竖屏" else "横屏") { toggleManualOrientation() }.apply {
+            val initRotateLabel = MobilePlaybackPolicy.rotateButtonLabel(effectiveIsLandscape())
+            touchRotate = button(initRotateLabel) { toggleManualOrientation() }.apply {
                 tag = "player-rotate-top"
                 textSize = 13f
                 typeface = TvStyle.serifBold
@@ -3410,12 +3544,12 @@ class MainActivity : Activity() {
                     null, null, null,
                 )
                 background = TvStyle.shape(this@MainActivity, Color.argb(175, 36, 30, 20), Color.argb(185, 224, 186, 110), radius = 9)
-                contentDescription = "手动切换横竖屏"
+                contentDescription = "手动切换$initRotateLabel"
                 isFocusable = false
                 isFocusableInTouchMode = false
             }.also { topBar.addView(it, lp(-2, -2)) }
             playerTopBar = topBar
-            root.addView(topBar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
+            stage.addView(topBar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
 
             hud =
                 column().apply {
@@ -3446,13 +3580,14 @@ class MainActivity : Activity() {
                     visibility = View.GONE
                 }
             hud.addView(controls)
-            root.addView(
+            stage.addView(
                 ScrollView(this).apply {
                     isVerticalScrollBarEnabled = false
                     addView(hud)
                 },
                 FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM),
             )
+            applyStageRotation()
             fitPlaybackOverlay()
         }
         playbackTitle.text = "${data.series.title}  ·  第 ${episodeIndex+1} 集"
@@ -3462,7 +3597,7 @@ class MainActivity : Activity() {
         main.removeCallbacks(hideHud)
         hud.visibility = if (hideAutoplayOverlay) View.GONE else View.VISIBLE
         playerTopBar?.visibility = hud.visibility
-        touchRotate?.text = if (currentIsLandscape()) "竖屏" else "横屏"
+        syncOrientationButtons()
         updateClock()
         updatePlaybackNetworkSpeed(android.os.SystemClock.elapsedRealtime())
         controls.removeAllViews()
@@ -4651,18 +4786,23 @@ class MainActivity : Activity() {
     }
 
     private fun fitPlaybackOverlay() {
+        val insets = effectiveSafeInsets(softPlayerRotate90)
+        val sLeft = insets[0]
+        val sTop = insets[1]
+        val sRight = insets[2]
+        val sBottom = insets[3]
         val side = dp(if (TvStyle.isNarrowWidth(this)) 14 else 22)
-        val topPad = maxOf(dp(12), safeTop + dp(6))
-        val bottomPad = maxOf(dp(14), safeBottom + dp(10))
-        playerTopBar?.setPadding(side + safeLeft, topPad, side + safeRight, dp(16))
-        touchRotate?.text = if (currentIsLandscape()) "竖屏" else "横屏"
-        hud.setPadding(side + safeLeft, dp(16), side + safeRight, bottomPad)
+        val topPad = maxOf(dp(12), sTop + dp(6))
+        val bottomPad = maxOf(dp(14), sBottom + dp(10))
+        playerTopBar?.setPadding(side + sLeft, topPad, side + sRight, dp(16))
+        hud.setPadding(side + sLeft, dp(16), side + sRight, bottomPad)
         playbackStatus?.let { status ->
             val params = status.layoutParams as FrameLayout.LayoutParams
             params.topMargin = topPad + dp(46)
-            params.rightMargin = side + safeRight
+            params.rightMargin = side + sRight
             status.layoutParams = params
         }
+        syncOrientationButtons()
     }
 
     private fun toggleTouchControls() {
@@ -4872,11 +5012,11 @@ class MainActivity : Activity() {
 
     private fun showHud() {
         if (screen != "player") return
-        hideSeekHint()
+        if (!longPressBoosting) hideSeekHint()
         hideAutoplayOverlay = false
         hud.visibility = View.VISIBLE
         playerTopBar?.visibility = View.VISIBLE
-        touchRotate?.text = if (currentIsLandscape()) "竖屏" else "横屏"
+        syncOrientationButtons()
         updateClock()
         updatePlaybackText()
         main.removeCallbacks(hideHud)
@@ -5072,11 +5212,65 @@ class MainActivity : Activity() {
         )
     }
 
+    private fun needsTextureSurface(): Boolean =
+        VideoRotation.usesTexture(library.videoRotation) || softPlayerRotate90 || TvStyle.isLargeScreen(this)
+
+    private fun startLongPressBoost() {
+        val p = player ?: return
+        val boost = MobilePlaybackPolicy.longPressBoostSpeed(library.playbackSpeed)
+        longPressBoosting = true
+        p.setPlaybackSpeed(boost)
+        showPersistentSeekHint("⏩ ${PlaybackSpeed.label(boost)} 倍速播放中 · 松手恢复")
+        if (hud.visibility == View.VISIBLE) updatePlaybackText()
+    }
+
+    private fun stopLongPressBoost() {
+        if (!longPressBoosting) return
+        longPressBoosting = false
+        player?.setPlaybackSpeed(library.playbackSpeed)
+        hideSeekHint()
+        if (screen == "player" && ::hud.isInitialized && hud.visibility == View.VISIBLE) updatePlaybackText()
+    }
+
+    private fun applyStageRotation() {
+        if (!::root.isInitialized) return
+        val rw = root.width
+        val rh = root.height
+        fun rotateChild(view: View?, rotated: Boolean) {
+            if (view == null || view.parent !== root) return
+            val lp = (view.layoutParams as? FrameLayout.LayoutParams) ?: FrameLayout.LayoutParams(-1, -1, Gravity.CENTER)
+            lp.gravity = Gravity.CENTER
+            if (rotated && rw > 0 && rh > 0) {
+                if (lp.width != rh || lp.height != rw) {
+                    lp.width = rh
+                    lp.height = rw
+                    view.layoutParams = lp
+                }
+                view.rotation = 90f
+            } else {
+                if (lp.width != ViewGroup.LayoutParams.MATCH_PARENT || lp.height != ViewGroup.LayoutParams.MATCH_PARENT) {
+                    lp.width = ViewGroup.LayoutParams.MATCH_PARENT
+                    lp.height = ViewGroup.LayoutParams.MATCH_PARENT
+                    view.layoutParams = lp
+                }
+                view.rotation = 0f
+            }
+        }
+        if (screen == "player") {
+            rotateChild(playerStage, softPlayerRotate90)
+        } else {
+            rotateChild(catalogShell, softBrowseRotate90)
+            rotateChild(baseContainer, softBrowseRotate90)
+        }
+    }
+
     private fun applyVideoRotation() {
         val view = playerView ?: return
         if (root.width <= 0 || root.height <= 0) return
+        val stageW = if (softPlayerRotate90) root.height else root.width
+        val stageH = if (softPlayerRotate90) root.width else root.height
         val rotation = library.videoRotation
-        val canvas = if (rotation % 180 != 0) VideoRotation.canvas(root.width, root.height, rotation) else null
+        val canvas = if (rotation % 180 != 0) VideoRotation.canvas(stageW, stageH, rotation) else null
         val width = canvas?.width ?: ViewGroup.LayoutParams.MATCH_PARENT
         val height = canvas?.height ?: ViewGroup.LayoutParams.MATCH_PARENT
         val params = view.layoutParams as FrameLayout.LayoutParams
@@ -5091,7 +5285,8 @@ class MainActivity : Activity() {
         tvTools.choose("画面旋转 · 仅旋转视频",VideoRotation.options.map { "${it}°" },anchor,{ index ->
             val previous=library.videoRotation; val next=VideoRotation.options[index]
             if(previous==next) return@choose
-            val rebuild=screen=="player" && playerView!=null && VideoRotation.requiresSurfaceRebuild(previous,next)
+            val nextNeedsTexture = VideoRotation.usesTexture(next) || softPlayerRotate90 || TvStyle.isLargeScreen(this)
+            val rebuild = screen == "player" && playerView != null && ((playerView?.videoSurfaceView is TextureView) != nextNeedsTexture)
             val selectedEpisode=episodeIndex; val position=currentPosition()
             val autoplay=if(playbackReady) player?.playWhenReady ?: requestedAutoplay else requestedAutoplay
             val ticket=generation
@@ -5123,6 +5318,15 @@ class MainActivity : Activity() {
             visibility = View.VISIBLE
             animate().alpha(0f).setStartDelay(900).setDuration(180)
                 .withEndAction { visibility = View.GONE }.start()
+        }
+    }
+
+    private fun showPersistentSeekHint(message: String) {
+        seekHint?.apply {
+            animate().cancel()
+            text = message
+            alpha = 1f
+            visibility = View.VISIBLE
         }
     }
 
@@ -5199,7 +5403,8 @@ class MainActivity : Activity() {
         val primary = row()
         controls.addView(primary)
         val rows = mutableListOf(primary)
-        val compact = resources.configuration.orientation == Configuration.ORIENTATION_PORTRAIT || widthDp() < 760
+        val effWidthDp = if (softPlayerRotate90 && root.height > 0) root.height / resources.displayMetrics.density else widthDp()
+        val compact = !effectiveIsLandscape() || effWidthDp < 760f
         val secondary = if (compact) {
             row().apply { setPadding(0, dp(8), 0, 0) }.also {
                 controls.addView(it)
@@ -5226,7 +5431,10 @@ class MainActivity : Activity() {
         item(primary, "下一集", "next") { skipEpisode(1) }
         lateinit var episodes: TextView
         episodes = item(primary, "选集", "episodes") { showEpisodePanel(episodes) }
-        item(primary, if (currentIsLandscape()) "竖屏" else "横屏", "rotate") { toggleManualOrientation() }
+        val rotateLabel = MobilePlaybackPolicy.rotateButtonLabel(effectiveIsLandscape())
+        panelRotateBtn = item(primary, rotateLabel, "rotate") { toggleManualOrientation() }.apply {
+            contentDescription = "手动切换$rotateLabel"
+        }
         lateinit var speed: TextView
         speed = item(secondary, "倍速 ${PlaybackSpeed.label(library.playbackSpeed)}", "speed") { showSpeedPicker(speed) }
         lateinit var qualityButton: TextView
@@ -5298,7 +5506,7 @@ class MainActivity : Activity() {
             "常驻播放进度 ${if (library.alwaysShowProgress) "开启" else "关闭"}",
             "播放信息",
             "自动降低清晰度 ${if (library.autoQualityDowngrade) "开启" else "关闭"}",
-            "播放方向 ${if (library.portraitPlayback) "竖屏" else "横屏"}",
+            "播放方向 ${if (effectiveIsLandscape()) "横屏" else "竖屏"}",
             "显示网速 ${if (library.showNetworkSpeed) "开启" else "关闭"}",
         ), anchor, { choice ->
             main.post {
@@ -5313,10 +5521,7 @@ class MainActivity : Activity() {
                     7 -> showRotationPicker(anchor)
                     8 -> { library.alwaysShowProgress = !library.alwaysShowProgress; updatePersistentProgress(); showPlaybackSettings(anchor) }
                     10 -> setAutoQualityDowngrade(!library.autoQualityDowngrade, true)
-                    11 -> {
-                        library.portraitPlayback = !library.portraitPlayback
-                        applyPlaybackOrientation()
-                    }
+                    11 -> toggleManualOrientation()
                     12 -> {
                         library.showNetworkSpeed = !library.showNetworkSpeed
                         updatePlaybackNetworkSpeed(android.os.SystemClock.elapsedRealtime())
@@ -5420,6 +5625,7 @@ class MainActivity : Activity() {
     private fun showSpeedPicker(anchor: TextView, inPlayer: Boolean = true) {
         val speeds = PlaybackSpeed.options
         tvTools.choose("全局默认倍速", speeds.map(PlaybackSpeed::label), anchor, { index ->
+            stopLongPressBoost()
             library.playbackSpeed = speeds[index]
             if (inPlayer) player?.setPlaybackSpeed(library.playbackSpeed)
             if (anchor.tag != "playback-settings")
@@ -5579,7 +5785,7 @@ class MainActivity : Activity() {
                     background = TvStyle.shape(this@MainActivity, Color.argb(175, 12, 18, 28))
                 }
                 seasonBanner = banner
-                root.addView(banner, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
+                (playerStage ?: root).addView(banner, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
                     setMargins(dp(24), 0, dp(24), dp(20))
                 })
                 updateSeasonBanner()
@@ -5682,7 +5888,10 @@ class MainActivity : Activity() {
         return true
     }
 
-    private fun releasePlayer(keepPrepared: Boolean = false) {
+    private fun releasePlayer(keepPrepared: Boolean = false, preserveSoftRotation: Boolean = false) {
+        stopLongPressBoost()
+        cancelPendingOrientationVerify()
+        if (!preserveSoftRotation) softPlayerRotate90 = false
         cancelNextSeason()
         cancelNextSeries()
         social.reset()
@@ -5712,6 +5921,10 @@ class MainActivity : Activity() {
         player?.release()
         playerView?.player = null
         playerView = null
+        playerStage = null
+        playerTopBar = null
+        touchRotate = null
+        panelRotateBtn = null
         seekHint = null
         persistentBar = null
         playbackStatus?.visibility = View.GONE
@@ -5925,21 +6138,124 @@ class MainActivity : Activity() {
         return super.dispatchKeyEvent(event)
     }
 
-    private fun currentIsLandscape(): Boolean =
-        resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE ||
-            resources.displayMetrics.widthPixels > resources.displayMetrics.heightPixels
+    private fun currentIsLandscape(config: Configuration = resources.configuration): Boolean =
+        when (config.orientation) {
+            Configuration.ORIENTATION_LANDSCAPE -> true
+            Configuration.ORIENTATION_PORTRAIT -> false
+            else -> if (::root.isInitialized && root.width > 0 && root.height > 0) root.width > root.height
+            else config.screenWidthDp > config.screenHeightDp
+        }
 
-    /** 手动横竖屏旋转按钮入口：播放页实时切换横/竖屏播放且不断流，浏览页即时切换横/竖屏排版。 */
+    private fun effectiveIsLandscape(config: Configuration = resources.configuration): Boolean =
+        MobilePlaybackPolicy.effectiveLandscape(
+            osLandscape = currentIsLandscape(config),
+            softRotate90 = if (screen == "player") softPlayerRotate90 else softBrowseRotate90,
+        )
+
+    private fun syncOrientationButtons(config: Configuration = resources.configuration) {
+        val effLandscape = effectiveIsLandscape(config)
+        val label = MobilePlaybackPolicy.rotateButtonLabel(effLandscape)
+        catalogShell?.updateOrientationState(effLandscape)
+        baseRotateBtn?.apply {
+            text = label
+            contentDescription = "手动切换$label"
+        }
+        touchRotate?.apply {
+            text = label
+            contentDescription = "手动切换$label"
+        }
+        panelRotateBtn?.apply {
+            text = label
+            contentDescription = "手动切换$label"
+        }
+    }
+
+    private fun cancelPendingOrientationVerify() {
+        pendingOrientationVerify?.let(main::removeCallbacks)
+        pendingOrientationVerify = null
+    }
+
+    /**
+     * 手动横竖屏旋转按钮入口：
+     * 1) 普通手机 / 支持应用旋转请求的折叠屏：优先走系统原生方向切换，不断流；
+     * 2) 折叠屏大屏（Android 12L–16 系统拦截 setRequestedOrientation 时）：自动回退为应用内 90° 无缝软旋转，
+     *    同时恢复 SCREEN_ORIENTATION_UNSPECIFIED 保留重力感应旋转，并实时同步所有旋转按钮状态。
+     */
     private fun toggleManualOrientation() {
-        val nextLandscape = !currentIsLandscape()
+        cancelPendingOrientationVerify()
+        val osLandscape = currentIsLandscape()
+        val targetLandscape = !effectiveIsLandscape()
+        val targetWord = if (targetLandscape) "横屏" else "竖屏"
         if (screen == "player") {
-            library.portraitPlayback = !nextLandscape
-            applyPlaybackOrientation()
-            Toast.makeText(this, if (nextLandscape) "已切换横屏播放" else "已切换竖屏播放", Toast.LENGTH_SHORT).show()
+            library.portraitPlayback = !targetLandscape
+            if (softPlayerRotate90 && targetLandscape == osLandscape) {
+                softPlayerRotate90 = false
+                applyStageRotation()
+                applyVideoRotation()
+                fitPlaybackOverlay()
+                syncOrientationButtons()
+                Toast.makeText(this, "已切换为${targetWord}播放", Toast.LENGTH_SHORT).show()
+                return
+            }
+            softPlayerRotate90 = false
+            applyStageRotation()
+            requestedOrientation =
+                if (targetLandscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            val verify = Runnable {
+                pendingOrientationVerify = null
+                if (isDestroyed || screen != "player") return@Runnable
+                if (currentIsLandscape() != targetLandscape) {
+                    if (TvStyle.isLargeScreen(this)) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    softPlayerRotate90 = true
+                    if (playerView?.videoSurfaceView !is TextureView) {
+                        playEpisode(episodeIndex, currentPosition(), player?.playWhenReady ?: requestedAutoplay, recreateView = true)
+                    } else {
+                        applyStageRotation()
+                        applyVideoRotation()
+                        fitPlaybackOverlay()
+                        syncOrientationButtons()
+                    }
+                    Toast.makeText(this, "已旋转为${targetWord}播放", Toast.LENGTH_SHORT).show()
+                } else {
+                    syncOrientationButtons()
+                }
+            }
+            pendingOrientationVerify = verify
+            main.postDelayed(verify, 320)
         } else {
-            manualBrowseLandscape = nextLandscape
-            applyPlaybackOrientation()
-            Toast.makeText(this, if (nextLandscape) "已切换横屏浏览" else "已切换竖屏浏览", Toast.LENGTH_SHORT).show()
+            manualBrowseLandscape = targetLandscape
+            if (softBrowseRotate90 && targetLandscape == osLandscape) {
+                softBrowseRotate90 = false
+                applyStageRotation()
+                applyCatalogShellInsets()
+                applyBaseContainerInsets()
+                syncOrientationButtons()
+                Toast.makeText(this, "已切换为${targetWord}浏览", Toast.LENGTH_SHORT).show()
+                return
+            }
+            softBrowseRotate90 = false
+            applyStageRotation()
+            requestedOrientation =
+                if (targetLandscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            val verify = Runnable {
+                pendingOrientationVerify = null
+                if (isDestroyed || screen == "player") return@Runnable
+                if (currentIsLandscape() != targetLandscape) {
+                    if (TvStyle.isLargeScreen(this)) requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                    softBrowseRotate90 = true
+                    applyStageRotation()
+                    applyCatalogShellInsets()
+                    applyBaseContainerInsets()
+                    syncOrientationButtons()
+                    Toast.makeText(this, "已旋转为${targetWord}浏览", Toast.LENGTH_SHORT).show()
+                } else {
+                    syncOrientationButtons()
+                }
+            }
+            pendingOrientationVerify = verify
+            main.postDelayed(verify, 320)
         }
     }
 
@@ -5956,6 +6272,12 @@ class MainActivity : Activity() {
     }
 
     private fun applyPlaybackOrientation() {
+        if (TvStyle.isLargeScreen(this)) {
+            if (requestedOrientation != ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED) {
+                requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+            return
+        }
         val orientation = when {
             screen == "player" ->
                 if (library.portraitPlayback) ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
@@ -5963,8 +6285,6 @@ class MainActivity : Activity() {
             manualBrowseLandscape != null ->
                 if (manualBrowseLandscape == true) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                 else ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-            resources.configuration.smallestScreenWidthDp >= 600 ->
-                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             else -> ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         }
         if (requestedOrientation != orientation) requestedOrientation = orientation
@@ -5979,9 +6299,26 @@ class MainActivity : Activity() {
             TvStyle.load(this)
             applySystemBars(screen == "player")
         }
-        if (!library.isLoaded) return
+        val nowOsLandscape = currentIsLandscape(newConfig)
+        val osOrientationChanged = nowOsLandscape != lastOsLandscape
+        lastOsLandscape = nowOsLandscape
+        if (osOrientationChanged) {
+            cancelPendingOrientationVerify()
+            softPlayerRotate90 = false
+            softBrowseRotate90 = false
+            if (screen == "player") {
+                library.portraitPlayback = !nowOsLandscape
+            } else if (TvStyle.isLargeScreen(this)) {
+                manualBrowseLandscape = null
+            }
+        }
+        if (!library.isLoaded) {
+            syncOrientationButtons(newConfig)
+            return
+        }
         when (screen) {
             "player" -> {
+                applyStageRotation()
                 fitPlaybackOverlay()
                 applyVideoRotation()
                 if (panel && !playerModalOpen()) {
@@ -5995,6 +6332,8 @@ class MainActivity : Activity() {
                 showCatalog()
             }
         }
+        syncOrientationButtons(newConfig)
+        if (::root.isInitialized) root.post { syncOrientationButtons() }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -6059,6 +6398,8 @@ class MainActivity : Activity() {
     }
 
     override fun onPause() {
+        stopLongPressBoost()
+        cancelPendingOrientationVerify()
         cancelEpisodeSwitch()
         playerShortcutKeys.clear()
         playerBackDownTime = null

@@ -64,7 +64,8 @@ internal class CatalogShell(
     private var remembered: View? = null
     private var selectedDestination = 0
     private val isPortraitLayout = TvStyle.isPortrait(context)
-    private val showUtilLabels = TvStyle.widthDp(context) >= 480f
+    private val showUtilLabels = TvStyle.widthDp(context) >= 420f
+    private var displayedLandscape = TvStyle.isLandscape(context)
 
     private var safeLeft = 0
     private var safeTop = 0
@@ -83,6 +84,19 @@ internal class CatalogShell(
     fun focusThemeToggle(): Boolean = themeToggleButton?.requestFocus() == true
 
     fun focusRotateToggle(): Boolean = rotateToggleButton?.requestFocus() == true
+
+    /** 实时同步横竖屏旋转按钮文字与状态（适配折叠屏重力旋转与手动软旋转）。 */
+    fun updateOrientationState(effectiveLandscape: Boolean) {
+        displayedLandscape = effectiveLandscape
+        val targetLabel = MobilePlaybackPolicy.rotateButtonLabel(effectiveLandscape)
+        rotateToggleButton?.apply {
+            text = if (showUtilLabels) targetLabel else ""
+            contentDescription = "手动切换$targetLabel"
+            // 仅图标模式旋转 90° 提示当前方向；带文字模式保持文字正向并实时切换「横屏/竖屏」与配色
+            rotation = if (!showUtilLabels && effectiveLandscape) 90f else 0f
+            paintNavigation(this)
+        }
+    }
 
     private fun dp(value: Int) = (value * resources.displayMetrics.density).toInt()
 
@@ -221,7 +235,10 @@ internal class CatalogShell(
         utilityDestinations.forEachIndexed { idx, (dest, label) ->
             val btn = buildUtilityButton(dest, label)
             if (dest == 10) themeToggleButton = btn
-            if (dest == 11) rotateToggleButton = btn
+            if (dest == 11) {
+                rotateToggleButton = btn
+                btn.rotation = if (!showUtilLabels && displayedLandscape) 90f else 0f
+            }
             buttons += btn
             utilDock.addView(
                 btn,
@@ -270,6 +287,7 @@ internal class CatalogShell(
         val ink = when {
             focused -> TvStyle.onAccent
             selected -> if (TvStyle.isLight) TvStyle.accent else TvStyle.accentSecondary
+            dest == 11 -> if (displayedLandscape) TvStyle.accent else TvStyle.accentSecondary
             isAccentUtil -> TvStyle.accentSecondary
             else -> if (dest in listOf(0, 8, 1, 2, 3)) TvStyle.muted else TvStyle.text
         }
