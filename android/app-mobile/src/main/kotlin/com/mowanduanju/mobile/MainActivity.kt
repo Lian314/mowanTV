@@ -318,8 +318,24 @@ class MainActivity : Activity() {
     private val sleepTimer = SleepTimer { android.os.SystemClock.elapsedRealtime() }
     private var sleepStopped = false
     private var playerView: PlayerView? = null
+    private var timeoutHint: TextView? = null
+    private val showTimeoutHintRunnable = Runnable {
+        if (screen == "player" && foreground && !playError) {
+            timeoutHint?.apply {
+                text = "加载超时 · 点击重试"
+                visibility = View.VISIBLE
+            }
+        }
+    }
     private val bufferingIndicator = PlaybackBufferingIndicator(main) { visible ->
-        playerView?.setShowBuffering(if (visible) PlayerView.SHOW_BUFFERING_ALWAYS else PlayerView.SHOW_BUFFERING_NEVER)
+        playerView?.setShowBuffering(PlayerView.SHOW_BUFFERING_NEVER)
+        main.removeCallbacks(showTimeoutHintRunnable)
+        if (visible) {
+            // PlaybackBufferingIndicator already waited 1s; wait 4s more (total 5s) before showing subtle retry pill
+            main.postDelayed(showTimeoutHintRunnable, 4000L)
+        } else {
+            timeoutHint?.visibility = View.GONE
+        }
     }
     private val social by lazy {
         TvSocial(
@@ -3354,7 +3370,7 @@ class MainActivity : Activity() {
                                 val nextPlay = !(player?.playWhenReady ?: requestedAutoplay)
                                 episodePanel?.dismiss()
                                 requestPlayback(nextPlay)
-                                showSeekHint(if (nextPlay) "▶ 继续播放" else "❚❚ 已暂停")
+                                showSeekHint(if (nextPlay) "▶" else "❚❚", holdMs = 450L)
                                 return true
                             }
                             override fun onLongPress(e: MotionEvent) {
@@ -3411,19 +3427,13 @@ class MainActivity : Activity() {
                                             showPersistentSeekHint("${formatTime(target)} / ${formatTime(duration)}  (${sign}${abs(deltaMs) / 1000}s)")
                                         }
                                     } else if (gestureMode == 2) {
-                                        val threshold = dp(64).toFloat()
                                         val previewDir = if (dy < 0f) 1 else -1
                                         val total = detail?.episodes?.size ?: 0
                                         val targetIndex = episodeIndex + previewDir
-                                        val reached = abs(dy) >= threshold
                                         val hint = if (targetIndex in 0 until total) {
-                                            if (previewDir > 0) {
-                                                if (reached) "↑ 松手下一集 · 第 ${targetIndex + 1} 集" else "↑ 上滑切换下一集"
-                                            } else {
-                                                if (reached) "↓ 松手上一集 · 第 ${targetIndex + 1} 集" else "↓ 下滑切换上一集"
-                                            }
+                                            if (previewDir > 0) "↑ 第 ${targetIndex + 1} 集" else "↓ 第 ${targetIndex + 1} 集"
                                         } else {
-                                            if (previewDir > 0) "↑ 已经是最后一集" else "↓ 已经是第一集"
+                                            if (previewDir > 0) "已最后一集" else "已第一集"
                                         }
                                         showPersistentSeekHint(hint)
                                     }
@@ -3454,11 +3464,6 @@ class MainActivity : Activity() {
                                             thresholdPx = dp(64).toFloat(),
                                         )
                                         if (dir != 0) {
-                                            val total = detail?.episodes?.size ?: 0
-                                            val targetIndex = episodeIndex + dir
-                                            if (targetIndex in 0 until total) {
-                                                showSeekHint(if (dir > 0) "↑ 下一集 · 第 ${targetIndex + 1} 集" else "↓ 上一集 · 第 ${targetIndex + 1} 集")
-                                            }
                                             skipEpisode(dir)
                                         }
                                     }
@@ -3479,13 +3484,30 @@ class MainActivity : Activity() {
                 visibility = View.GONE
             }
             stage.addView(persistentBar, FrameLayout.LayoutParams(-1, dp(3), Gravity.BOTTOM))
-            seekHint = text("", 15.5f, Color.WHITE).apply {
-                typeface = TvStyle.serifBold
-                setPadding(dp(16), dp(9), dp(16), dp(9))
-                background = TvStyle.shape(this@MainActivity, Color.argb(210, 16, 18, 24), Color.argb(180, 224, 186, 110), radius = 12)
+            seekHint = text("", 12f, Color.argb(178, 255, 255, 255)).apply {
+                setPadding(dp(11), dp(4), dp(11), dp(4))
+                setShadowLayer(2f, 0f, 1f, Color.argb(110, 0, 0, 0))
+                background = TvStyle.shape(this@MainActivity, Color.argb(66, 0, 0, 0), Color.TRANSPARENT, radius = 999)
+                isFocusable = false
+                importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
                 visibility = View.GONE
             }
             stage.addView(seekHint, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+            timeoutHint = text("", 12f, Color.argb(170, 255, 255, 255)).apply {
+                setPadding(dp(12), dp(5), dp(12), dp(5))
+                setShadowLayer(2f, 0f, 1f, Color.argb(110, 0, 0, 0))
+                background = TvStyle.shape(this@MainActivity, Color.argb(72, 0, 0, 0), Color.TRANSPARENT, radius = 999)
+                visibility = View.GONE
+                setOnClickListener {
+                    visibility = View.GONE
+                    main.removeCallbacks(showTimeoutHintRunnable)
+                    val data = detail ?: return@setOnClickListener
+                    if (episodeIndex in data.episodes.indices) {
+                        playEpisode(episodeIndex, currentPosition(), true)
+                    }
+                }
+            }
+            stage.addView(timeoutHint, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
             // 极简低存在感长按倍速角标：贴合视频实际画面顶部居中、极小半透明无边框胶囊，仅展示 >>2× / >>3×
             boostHint = text("", 10.5f, Color.argb(165, 255, 255, 255)).apply {
                 setPadding(dp(7), dp(2), dp(7), dp(2))
@@ -5384,13 +5406,13 @@ class MainActivity : Activity() {
         if (visible) bar.progress = PlaybackProgressDisplay.value(currentPosition(), player?.duration ?: 0L)
     }
 
-    private fun showSeekHint(message: String) {
+    private fun showSeekHint(message: String, holdMs: Long = 650L) {
         seekHint?.apply {
             animate().cancel()
             text = message
             alpha = 1f
             visibility = View.VISIBLE
-            animate().alpha(0f).setStartDelay(900).setDuration(180)
+            animate().alpha(0f).setStartDelay(holdMs).setDuration(180)
                 .withEndAction { visibility = View.GONE }.start()
         }
     }
@@ -5989,8 +6011,11 @@ class MainActivity : Activity() {
         touchSeekMediaId = null
         playerListener?.let { player?.removeListener(it) }
         playerListener = null
+        main.removeCallbacks(showTimeoutHintRunnable)
+        timeoutHint?.visibility = View.GONE
         player?.removeListener(bufferingIndicator)
         bufferingIndicator.clear()
+        timeoutHint = null
         // Retire the codec while its Surface is still attached. Detaching first can race vendor
         // buffer allocation and block Surface.forceScopedDisconnect on the UI thread (#148).
         player?.release()

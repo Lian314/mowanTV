@@ -25,6 +25,7 @@ struct VideoPlayerView: View {
     @State private var ladder: StreamLadder?
     @State private var activeRendition: Rendition?
     @State private var loading = true
+    @State private var loadTimedOut = false
     @State private var errorMessage: String?
 
     @State private var isPlaying = false
@@ -36,10 +37,12 @@ struct VideoPlayerView: View {
     @State private var showHUD = true
     @State private var hudHideTask: Task<Void, Never>?
     @State private var playbackTask: Task<Void, Never>?
+    @State private var loadTimeoutTask: Task<Void, Never>?
 
-    // Long-press boost & gesture hint state
+    // Long-press boost & minimal gesture hint state
     @State private var boostingSpeed: Float?
     @State private var gestureHint: String?
+    @State private var playPauseGlyph: String?
     @State private var hintFadeTask: Task<Void, Never>?
 
     // Rendered video geometry for exact top-of-video anchoring of `>>2×`/`>>3×`
@@ -149,51 +152,43 @@ struct VideoPlayerView: View {
                         .allowsHitTesting(false)
                     }
 
-                    // Center feedback pill for seek / pause / vertical episode swipe
+                    // Minimal quiet icon-only play/pause flash
+                    if let glyph = playPauseGlyph, boostingSpeed == nil, gestureHint == nil {
+                        Image(systemName: glyph)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundStyle(.white.opacity(0.65))
+                            .frame(width: 38, height: 38)
+                            .background(Color.black.opacity(0.24), in: Circle())
+                            .allowsHitTesting(false)
+                            .transition(.opacity)
+                    }
+
+                    // Minimal borderless translucent pill for seek / swipe preview
                     if let hint = gestureHint, boostingSpeed == nil {
                         Text(hint)
-                            .font(.system(.subheadline, design: .serif, weight: .bold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 9)
-                            .background(Color(hex: 0x101218, opacity: 0.84), in: RoundedRectangle(cornerRadius: 12))
-                            .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(hex: 0xE0BA6E, opacity: 0.65), lineWidth: 1))
+                            .font(.system(size: 12, weight: .regular))
+                            .foregroundStyle(.white.opacity(0.70))
+                            .shadow(color: .black.opacity(0.45), radius: 1.5, x: 0, y: 1)
+                            .padding(.horizontal, 11)
+                            .padding(.vertical, 5)
+                            .background(Color.black.opacity(0.26), in: Capsule())
                             .allowsHitTesting(false)
                     }
 
-                    // Loading / Error state
-                    if loading {
-                        VStack(spacing: 10) {
-                            ProgressView()
-                                .tint(Color(hex: 0xE0BA6E))
-                                .scaleEffect(1.2)
-                            Text("正在加载第 \(episodeIndex + 1) 集…")
-                                .font(.system(.subheadline, design: .serif))
-                                .foregroundStyle(.white.opacity(0.85))
+                    // Silent during normal load; only show a subtle translucent retry pill after 5s timeout or error
+                    if (loadTimedOut || errorMessage != nil), gestureHint == nil, boostingSpeed == nil {
+                        Button {
+                            loadEpisode(episodeIndex, seekMs: Int64(currentTimeSec * 1000))
+                        } label: {
+                            Text(errorMessage != nil ? "加载失败 · 点击重试" : "加载超时 · 点击重试")
+                                .font(.system(size: 12, weight: .regular))
+                                .foregroundStyle(.white.opacity(0.66))
+                                .shadow(color: .black.opacity(0.45), radius: 1.5, x: 0, y: 1)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(Color.black.opacity(0.28), in: Capsule())
                         }
-                        .padding(18)
-                        .background(Color.black.opacity(0.65), in: RoundedRectangle(cornerRadius: 14))
-                    } else if let errorMessage {
-                        VStack(spacing: 12) {
-                            Image(systemName: "exclamationmark.triangle")
-                                .font(.title2)
-                                .foregroundStyle(Color(hex: 0xE0BA6E))
-                            Text(errorMessage)
-                                .font(.system(.subheadline, design: .serif))
-                                .foregroundStyle(.white)
-                                .multilineTextAlignment(.center)
-                            HStack(spacing: 12) {
-                                Button("立即重试") { loadEpisode(episodeIndex, seekMs: 0) }
-                                    .buttonStyle(.borderedProminent)
-                                    .tint(palette.accent)
-                                Button("返回") { closePlayer() }
-                                    .buttonStyle(.bordered)
-                                    .tint(.white)
-                            }
-                        }
-                        .padding(20)
-                        .background(Color(hex: 0x101218, opacity: 0.90), in: RoundedRectangle(cornerRadius: 16))
-                        .padding(.horizontal, 28)
+                        .buttonStyle(.plain)
                     }
 
                     // Top & Bottom Liquid Glass HUD
@@ -231,8 +226,10 @@ struct VideoPlayerView: View {
             saveCurrentProgress(completed: false)
             cleanupObservers()
             playbackTask?.cancel()
+            loadTimeoutTask?.cancel()
             danmakuTask?.cancel()
             hudHideTask?.cancel()
+            hintFadeTask?.cancel()
             player.pause()
             player.replaceCurrentItem(with: nil)
             orientation.resetSoftRotation()
@@ -474,7 +471,12 @@ struct VideoPlayerView: View {
                     durationSec = dur
                     loadDanmakuIfNeeded(for: Int64(currentTimeSec * 1000))
                 }
-                isPlaying = player.timeControlStatus == .playing || player.rate > 0
+                let playingNow = player.timeControlStatus == .playing || player.rate > 0
+                isPlaying = playingNow
+                if !loading && (player.timeControlStatus == .playing || durationSec > 0) {
+                    loadTimeoutTask?.cancel()
+                    if loadTimedOut { loadTimedOut = false }
+                }
             }
         }
         endObserver = NotificationCenter.default.addObserver(
@@ -510,9 +512,11 @@ struct VideoPlayerView: View {
         guard index >= 0 && index < detail.episodes.count else { return }
         stopBoost()
         playbackTask?.cancel()
+        loadTimeoutTask?.cancel()
         danmakuTask?.cancel()
         episodeIndex = index
         loading = true
+        loadTimedOut = false
         errorMessage = nil
         currentTimeSec = Double(seekMs) / 1000.0
         durationSec = 0
@@ -520,6 +524,17 @@ struct VideoPlayerView: View {
         loadedDanmakuWindows = []
         videoRect = .zero
         presentationSize = .zero
+
+        // Silent loading; only show a subtle translucent retry pill if >5s passes without ready playback
+        loadTimeoutTask = Task {
+            try? await Task.sleep(for: .seconds(5))
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                if loading || (player.timeControlStatus != .playing && durationSec <= 0) {
+                    loadTimedOut = true
+                }
+            }
+        }
 
         let epId = detail.episodes[index]
         playbackTask = Task {
@@ -549,8 +564,8 @@ struct VideoPlayerView: View {
                 guard !Task.isCancelled else { return }
                 await MainActor.run {
                     self.loading = false
+                    self.loadTimeoutTask?.cancel()
                     self.errorMessage = error.localizedDescription
-                    self.showHUD = true
                 }
             }
         }
@@ -617,12 +632,25 @@ struct VideoPlayerView: View {
             player.pause()
             isPlaying = false
             saveCurrentProgress(completed: false)
-            flashHint("❚❚ 已暂停")
+            flashPlayPause(playing: false)
         } else {
             player.playImmediately(atRate: library.playbackSpeed)
             isPlaying = true
-            flashHint("▶ 继续播放")
+            flashPlayPause(playing: true)
             scheduleHUDHide()
+        }
+    }
+
+    private func flashPlayPause(playing: Bool) {
+        hintFadeTask?.cancel()
+        gestureHint = nil
+        playPauseGlyph = playing ? "play.fill" : "pause.fill"
+        hintFadeTask = Task {
+            try? await Task.sleep(for: .milliseconds(450))
+            guard !Task.isCancelled else { return }
+            await MainActor.run {
+                withAnimation(.easeOut(duration: 0.18)) { playPauseGlyph = nil }
+            }
         }
     }
 
@@ -653,27 +681,24 @@ struct VideoPlayerView: View {
         let sign = deltaSec >= 0 ? "+" : "−"
         if commit {
             scrubbing = false
+            gestureHint = nil
             seekTo(seconds: target)
-            flashHint("\(formatTime(target)) / \(formatTime(durationSec))")
         } else {
             hintFadeTask?.cancel()
-            gestureHint = "\(formatTime(target)) / \(formatTime(durationSec))  (\(sign)\(Int(abs(deltaSec)))s)"
+            playPauseGlyph = nil
+            gestureHint = "\(formatTime(target)) / \(formatTime(durationSec)) (\(sign)\(Int(abs(deltaSec)))s)"
         }
     }
 
     private func handleEpisodeSwipePreview(dy: CGFloat) {
         let dir = dy < 0 ? 1 : -1
         let target = episodeIndex + dir
-        let reached = abs(dy) >= 64
         hintFadeTask?.cancel()
+        playPauseGlyph = nil
         if target >= 0 && target < detail.episodes.count {
-            if dir > 0 {
-                gestureHint = reached ? "↑ 松手下一集 · 第 \(target + 1) 集" : "↑ 上滑切换下一集"
-            } else {
-                gestureHint = reached ? "↓ 松手上一集 · 第 \(target + 1) 集" : "↓ 下滑切换上一集"
-            }
+            gestureHint = dir > 0 ? "↑ 第 \(target + 1) 集" : "↓ 第 \(target + 1) 集"
         } else {
-            gestureHint = dir > 0 ? "↑ 已经是最后一集" : "↓ 已经是第一集"
+            gestureHint = dir > 0 ? "已最后一集" : "已第一集"
         }
     }
 
@@ -687,11 +712,11 @@ struct VideoPlayerView: View {
     private func skipEpisode(_ direction: Int) {
         let target = episodeIndex + direction
         guard target >= 0 && target < detail.episodes.count else {
-            flashHint(direction < 0 ? "已经是第一集" : "已经是最后一集")
+            flashHint(direction < 0 ? "已第一集" : "已最后一集")
             return
         }
         saveCurrentProgress(completed: false)
-        flashHint(direction > 0 ? "↑ 下一集 · 第 \(target + 1) 集" : "↓ 上一集 · 第 \(target + 1) 集")
+        gestureHint = nil
         loadEpisode(target, seekMs: 0)
     }
 
@@ -703,12 +728,13 @@ struct VideoPlayerView: View {
 
     private func flashHint(_ text: String) {
         hintFadeTask?.cancel()
+        playPauseGlyph = nil
         gestureHint = text
         hintFadeTask = Task {
-            try? await Task.sleep(for: .milliseconds(950))
+            try? await Task.sleep(for: .milliseconds(650))
             guard !Task.isCancelled else { return }
             await MainActor.run {
-                withAnimation(.easeOut(duration: 0.2)) { gestureHint = nil }
+                withAnimation(.easeOut(duration: 0.18)) { gestureHint = nil }
             }
         }
     }
