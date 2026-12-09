@@ -19,11 +19,11 @@ enum PlaybackPolicy {
         return "\(formatted)×"
     }
 
-    /// Swipe DOWN (`dy > 0`) -> Next Episode (`+1`); Swipe UP (`dy < 0`) -> Previous Episode (`-1`).
+    /// Swipe UP (`dy < 0`) -> Next Episode (`+1`); Swipe DOWN (`dy > 0`) -> Previous Episode (`-1`).
     static func verticalEpisodeSwipeDirection(dx: CGFloat, dy: CGFloat, threshold: CGFloat) -> Int {
         guard abs(dy) >= threshold else { return 0 }
         guard abs(dy) > abs(dx) * 1.15 else { return 0 }
-        return dy > 0 ? 1 : -1
+        return dy < 0 ? 1 : -1
     }
 
     /// Avoids hijacking iOS Control Center / Notification Center pull-down or Home indicator swipe-up.

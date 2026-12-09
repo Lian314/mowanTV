@@ -21,9 +21,11 @@ final class PlaybackPolicyTests: XCTestCase {
         XCTAssertEqual(PlaybackPolicy.speedLabel(3.0), "3×")
     }
 
-    func testVerticalSwipeDownNextEpisodeUpPrevEpisode() {
-        XCTAssertEqual(PlaybackPolicy.verticalEpisodeSwipeDirection(dx: 8, dy: 90, threshold: 64), 1)
-        XCTAssertEqual(PlaybackPolicy.verticalEpisodeSwipeDirection(dx: -10, dy: -90, threshold: 64), -1)
+    func testVerticalSwipeUpNextEpisodeDownPrevEpisode() {
+        // 上滑 (dy < 0) -> 下一集 (+1)
+        XCTAssertEqual(PlaybackPolicy.verticalEpisodeSwipeDirection(dx: -10, dy: -90, threshold: 64), 1)
+        // 下滑 (dy > 0) -> 上一集 (-1)
+        XCTAssertEqual(PlaybackPolicy.verticalEpisodeSwipeDirection(dx: 8, dy: 90, threshold: 64), -1)
         XCTAssertEqual(PlaybackPolicy.verticalEpisodeSwipeDirection(dx: 0, dy: 40, threshold: 64), 0)
         XCTAssertEqual(PlaybackPolicy.verticalEpisodeSwipeDirection(dx: 95, dy: 80, threshold: 64), 0)
     }

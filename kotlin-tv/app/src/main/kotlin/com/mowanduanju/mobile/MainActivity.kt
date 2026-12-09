@@ -3337,7 +3337,7 @@ class MainActivity : Activity() {
                     var dragStartY = 0f
                     var dragOriginPos = 0L
                     var verticalOriginSafe = false
-                    // 0=无手势, 1=横滑调进度, 2=纵滑切集(下滑下一集/上滑上一集), 3=长按倍速
+                    // 0=无手势, 1=横滑调进度, 2=纵滑切集(上滑下一集/下滑上一集), 3=长按倍速
                     var gestureMode = 0
                     val gesture = GestureDetector(
                         this@MainActivity,
@@ -3412,18 +3412,18 @@ class MainActivity : Activity() {
                                         }
                                     } else if (gestureMode == 2) {
                                         val threshold = dp(64).toFloat()
-                                        val previewDir = if (dy > 0f) 1 else -1
+                                        val previewDir = if (dy < 0f) 1 else -1
                                         val total = detail?.episodes?.size ?: 0
                                         val targetIndex = episodeIndex + previewDir
                                         val reached = abs(dy) >= threshold
                                         val hint = if (targetIndex in 0 until total) {
                                             if (previewDir > 0) {
-                                                if (reached) "↓ 松手下一集 · 第 ${targetIndex + 1} 集" else "↓ 下滑切换下一集"
+                                                if (reached) "↑ 松手下一集 · 第 ${targetIndex + 1} 集" else "↑ 上滑切换下一集"
                                             } else {
-                                                if (reached) "↑ 松手上一集 · 第 ${targetIndex + 1} 集" else "↑ 上滑切换上一集"
+                                                if (reached) "↓ 松手上一集 · 第 ${targetIndex + 1} 集" else "↓ 下滑切换上一集"
                                             }
                                         } else {
-                                            if (previewDir > 0) "↓ 已经是最后一集" else "↑ 已经是第一集"
+                                            if (previewDir > 0) "↑ 已经是最后一集" else "↓ 已经是第一集"
                                         }
                                         showPersistentSeekHint(hint)
                                     }
@@ -3457,7 +3457,7 @@ class MainActivity : Activity() {
                                             val total = detail?.episodes?.size ?: 0
                                             val targetIndex = episodeIndex + dir
                                             if (targetIndex in 0 until total) {
-                                                showSeekHint(if (dir > 0) "↓ 下一集 · 第 ${targetIndex + 1} 集" else "↑ 上一集 · 第 ${targetIndex + 1} 集")
+                                                showSeekHint(if (dir > 0) "↑ 下一集 · 第 ${targetIndex + 1} 集" else "↓ 上一集 · 第 ${targetIndex + 1} 集")
                                             }
                                             skipEpisode(dir)
                                         }

@@ -73,10 +73,15 @@ struct VideoPlayerView: View {
             let softRotated = orientation.softRotate90
             let stageW = softRotated ? outerGeo.size.height : outerGeo.size.width
             let stageH = softRotated ? outerGeo.size.width : outerGeo.size.height
-            let safeTop: CGFloat = softRotated ? outerGeo.safeAreaInsets.trailing : outerGeo.safeAreaInsets.top
-            let safeBottom: CGFloat = softRotated ? outerGeo.safeAreaInsets.leading : outerGeo.safeAreaInsets.bottom
-            let safeLeading: CGFloat = softRotated ? outerGeo.safeAreaInsets.top : outerGeo.safeAreaInsets.leading
-            let safeTrailing: CGFloat = softRotated ? outerGeo.safeAreaInsets.bottom : outerGeo.safeAreaInsets.trailing
+            let winInsets = hardwareSafeAreaInsets()
+            let rawTop = max(outerGeo.safeAreaInsets.top, winInsets.top)
+            let rawBottom = max(outerGeo.safeAreaInsets.bottom, winInsets.bottom)
+            let rawLeading = max(outerGeo.safeAreaInsets.leading, winInsets.left)
+            let rawTrailing = max(outerGeo.safeAreaInsets.trailing, winInsets.right)
+            let safeTop: CGFloat = softRotated ? rawTrailing : rawTop
+            let safeBottom: CGFloat = softRotated ? rawLeading : rawBottom
+            let safeLeading: CGFloat = softRotated ? rawTop : rawLeading
+            let safeTrailing: CGFloat = softRotated ? rawBottom : rawTrailing
 
             ZStack {
                 Color.black.ignoresSafeArea()
@@ -97,12 +102,13 @@ struct VideoPlayerView: View {
                     )
 
                     DanmakuOverlayView(
+                        player: player,
                         items: danmakuItems,
-                        currentTimeMs: Int64(currentTimeSec * 1000.0),
+                        fallbackTimeMs: Int64(currentTimeSec * 1000.0),
                         isPlaying: isPlaying,
                         settings: library.danmaku
                     )
-                    .padding(.top, max(safeTop, 8))
+                    .padding(.top, max(safeTop + 4, 8))
 
                     // Native UIKit gesture recognizer layer (zero conflict between tap / double-tap / long-press / seek / swipe-episode)
                     PlayerGestureHost(
@@ -212,6 +218,8 @@ struct VideoPlayerView: View {
             }
         }
         .ignoresSafeArea()
+        .environment(\.colorScheme, .dark)
+        .preferredColorScheme(.dark)
         .statusBarHidden(!showHUD)
         .persistentSystemOverlays(.hidden)
         .onAppear {
@@ -306,7 +314,7 @@ struct VideoPlayerView: View {
                 .foregroundStyle(.white)
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .mowanGlass(in: Capsule(), interactive: true)
+                .mowanGlass(in: Capsule(), interactive: true, tint: Color.black.opacity(0.32))
             }
 
             Text("\(detail.series.title) · 第 \(episodeIndex + 1) 集")
@@ -327,10 +335,10 @@ struct VideoPlayerView: View {
                 .foregroundStyle(Color(hex: 0xF3D792))
                 .padding(.horizontal, 12)
                 .padding(.vertical, 8)
-                .mowanGlass(in: Capsule(), interactive: true, tint: Color(hex: 0xE0BA6E, opacity: 0.16))
+                .mowanGlass(in: Capsule(), interactive: true, tint: Color(hex: 0xE0BA6E, opacity: 0.22))
             }
         }
-        .padding(.top, max(safeTop + 6, 14))
+        .padding(.top, max(safeTop + 8, 20))
         .padding(.leading, leading + 14)
         .padding(.trailing, trailing + 14)
         .padding(.bottom, 18)
@@ -410,7 +418,7 @@ struct VideoPlayerView: View {
         .padding(.top, 18)
         .padding(.leading, leading + 14)
         .padding(.trailing, trailing + 14)
-        .padding(.bottom, max(safeBottom + 10, 18))
+        .padding(.bottom, max(safeBottom + 10, 22))
         .background(
             LinearGradient(colors: [.clear, Color.black.opacity(0.62), Color.black.opacity(0.88)], startPoint: .top, endPoint: .bottom)
         )
@@ -436,7 +444,11 @@ struct VideoPlayerView: View {
             .foregroundStyle(highlight ? Color(hex: 0xF3D792) : .white)
             .padding(.horizontal, 11)
             .padding(.vertical, 8)
-            .mowanGlass(in: Capsule(), interactive: true, tint: highlight ? palette.accent.opacity(0.35) : nil)
+            .mowanGlass(
+                in: Capsule(),
+                interactive: true,
+                tint: highlight ? palette.accent.opacity(0.45) : Color.black.opacity(0.34)
+            )
         }
         .disabled(disabled)
         .opacity(disabled ? 0.35 : 1.0)
@@ -650,18 +662,18 @@ struct VideoPlayerView: View {
     }
 
     private func handleEpisodeSwipePreview(dy: CGFloat) {
-        let dir = dy > 0 ? 1 : -1
+        let dir = dy < 0 ? 1 : -1
         let target = episodeIndex + dir
         let reached = abs(dy) >= 64
         hintFadeTask?.cancel()
         if target >= 0 && target < detail.episodes.count {
             if dir > 0 {
-                gestureHint = reached ? "↓ 松手下一集 · 第 \(target + 1) 集" : "↓ 下滑切换下一集"
+                gestureHint = reached ? "↑ 松手下一集 · 第 \(target + 1) 集" : "↑ 上滑切换下一集"
             } else {
-                gestureHint = reached ? "↑ 松手上一集 · 第 \(target + 1) 集" : "↑ 上滑切换上一集"
+                gestureHint = reached ? "↓ 松手上一集 · 第 \(target + 1) 集" : "↓ 下滑切换上一集"
             }
         } else {
-            gestureHint = dir > 0 ? "↓ 已经是最后一集" : "↑ 已经是第一集"
+            gestureHint = dir > 0 ? "↑ 已经是最后一集" : "↓ 已经是第一集"
         }
     }
 
@@ -679,7 +691,7 @@ struct VideoPlayerView: View {
             return
         }
         saveCurrentProgress(completed: false)
-        flashHint(direction > 0 ? "↓ 下一集 · 第 \(target + 1) 集" : "↑ 上一集 · 第 \(target + 1) 集")
+        flashHint(direction > 0 ? "↑ 下一集 · 第 \(target + 1) 集" : "↓ 上一集 · 第 \(target + 1) 集")
         loadEpisode(target, seekMs: 0)
     }
 
@@ -725,6 +737,13 @@ struct VideoPlayerView: View {
         guard sec.isFinite && sec >= 0 else { return "00:00" }
         let total = Int(sec)
         return String(format: "%02d:%02d", total / 60, total % 60)
+    }
+
+    private func hardwareSafeAreaInsets() -> UIEdgeInsets {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let active = scenes.first(where: { $0.activationState == .foregroundActive }) ?? scenes.first
+        let keyWin = active?.windows.first(where: { $0.isKeyWindow }) ?? active?.windows.first
+        return keyWin?.safeAreaInsets ?? .zero
     }
 }
 

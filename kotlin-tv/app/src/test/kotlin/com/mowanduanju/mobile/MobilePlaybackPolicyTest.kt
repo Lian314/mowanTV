@@ -20,11 +20,11 @@ class MobilePlaybackPolicyTest {
     }
 
     @Test
-    fun verticalSwipeDownAdvancesNextAndUpGoesPrevious() {
-        // 下滑 (dy > 0) -> 下一集 (+1)
-        assertEquals(1, MobilePlaybackPolicy.verticalEpisodeSwipeDirection(dx = 18f, dy = 180f, thresholdPx = 120f))
-        // 上滑 (dy < 0) -> 上一集 (-1)
-        assertEquals(-1, MobilePlaybackPolicy.verticalEpisodeSwipeDirection(dx = -20f, dy = -180f, thresholdPx = 120f))
+    fun verticalSwipeUpAdvancesNextAndDownGoesPrevious() {
+        // 上滑 (dy < 0) -> 下一集 (+1)
+        assertEquals(1, MobilePlaybackPolicy.verticalEpisodeSwipeDirection(dx = -20f, dy = -180f, thresholdPx = 120f))
+        // 下滑 (dy > 0) -> 上一集 (-1)
+        assertEquals(-1, MobilePlaybackPolicy.verticalEpisodeSwipeDirection(dx = 18f, dy = 180f, thresholdPx = 120f))
         // 未达阈值 -> 忽略
         assertEquals(0, MobilePlaybackPolicy.verticalEpisodeSwipeDirection(dx = 5f, dy = 90f, thresholdPx = 120f))
         // 横向拖拽或斜滑角度不够陡 -> 忽略

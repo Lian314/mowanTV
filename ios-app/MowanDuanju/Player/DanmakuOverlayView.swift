@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+import AVFoundation
 import SwiftUI
 
 struct ScheduledDanmaku: Identifiable {
@@ -10,21 +11,44 @@ struct ScheduledDanmaku: Identifiable {
     let widthEstimate: CGFloat
 }
 
+/// Hardware-synced 60/120fps ProMotion rolling danmaku overlay.
+/// Reads continuous sub-millisecond playback time straight from `AVPlayer.currentTime()`
+/// on every display refresh frame and caches lane schedules so layout never runs per frame.
 struct DanmakuOverlayView: View {
+    let player: AVPlayer
     let items: [DanmakuItem]
-    let currentTimeMs: Int64
+    let fallbackTimeMs: Int64
     let isPlaying: Bool
     let settings: DanmakuSettings
+
+    @State private var scheduled: [ScheduledDanmaku] = []
+
+    private struct ScheduleKey: Equatable {
+        let count: Int
+        let firstId: String
+        let lastId: String
+        let widthInt: Int
+        let heightInt: Int
+        let settings: DanmakuSettings
+    }
 
     var body: some View {
         if settings.enabled && !items.isEmpty {
             GeometryReader { geo in
-                let scheduled = computeSchedule(viewportSize: geo.size)
-                TimelineView(.animation(minimumInterval: 1.0 / 60.0, paused: !isPlaying)) { _ in
-                    Canvas { ctx, size in
-                        guard size.width > 0, size.height > 0 else { return }
+                let key = ScheduleKey(
+                    count: items.count,
+                    firstId: items.first?.id ?? "",
+                    lastId: items.last?.id ?? "",
+                    widthInt: Int(geo.size.width.rounded()),
+                    heightInt: Int(geo.size.height.rounded()),
+                    settings: settings
+                )
+                TimelineView(.animation(paused: !isPlaying)) { _ in
+                    let nowMs = livePlaybackTimeMs()
+                    Canvas(opaque: false, rendersAsynchronously: false) { ctx, size in
+                        guard size.width > 0, size.height > 0, !scheduled.isEmpty else { return }
                         let fontPx = CGFloat(settings.fontSize)
-                        let lineHeight = fontPx * CGFloat(settings.lineHeightTenths) / 10.0
+                        let lineHeight = max(fontPx + 4, fontPx * CGFloat(settings.lineHeightTenths) / 10.0)
                         let areaHeight = size.height * settings.area.fraction
                         let topOffset: CGFloat
                         switch settings.area {
@@ -34,32 +58,59 @@ struct DanmakuOverlayView: View {
                         }
                         let alpha = Double(settings.opacity) / 100.0
                         let font = Font.system(size: fontPx, weight: .medium)
+                        let strokeOffset = CGFloat(settings.strokeWidth) * 0.65
 
                         for bullet in scheduled {
-                            guard currentTimeMs >= bullet.startMs && currentTimeMs <= bullet.endMs else { continue }
-                            let span = max(1, bullet.endMs - bullet.startMs)
-                            let progress = CGFloat(currentTimeMs - bullet.startMs) / CGFloat(span)
+                            let start = Double(bullet.startMs)
+                            if start > nowMs { break }
+                            let end = Double(bullet.endMs)
+                            if end < nowMs { continue }
+
+                            let span = max(1.0, end - start)
+                            let progress = CGFloat((nowMs - start) / span)
                             let x = size.width - (size.width + bullet.widthEstimate) * progress
                             let y = topOffset + CGFloat(bullet.lane) * lineHeight
                             guard y + fontPx <= size.height else { continue }
 
                             if settings.strokeWidth > 0 {
-                                let d = CGFloat(settings.strokeWidth) * 0.65
-                                let shadowText = ctx.resolve(Text(bullet.text).font(font).foregroundColor(.black.opacity(alpha * 0.85)))
-                                ctx.draw(shadowText, at: CGPoint(x: x + d, y: y + d), anchor: .topLeading)
-                                ctx.draw(shadowText, at: CGPoint(x: x - d, y: y), anchor: .topLeading)
+                                let shadowText = ctx.resolve(
+                                    Text(bullet.text)
+                                        .font(font)
+                                        .foregroundColor(.black.opacity(alpha * 0.85))
+                                )
+                                ctx.draw(shadowText, at: CGPoint(x: x + strokeOffset, y: y + strokeOffset), anchor: .topLeading)
+                                ctx.draw(shadowText, at: CGPoint(x: x - strokeOffset, y: y), anchor: .topLeading)
                             }
-                            let mainText = ctx.resolve(Text(bullet.text).font(font).foregroundColor(.white.opacity(alpha)))
+                            let mainText = ctx.resolve(
+                                Text(bullet.text)
+                                    .font(font)
+                                    .foregroundColor(.white.opacity(alpha))
+                            )
                             ctx.draw(mainText, at: CGPoint(x: x, y: y), anchor: .topLeading)
                         }
                     }
                 }
                 .allowsHitTesting(false)
+                .task(id: key) {
+                    scheduled = Self.computeSchedule(items: items, viewportSize: geo.size, settings: settings)
+                }
             }
         }
     }
 
-    private func computeSchedule(viewportSize: CGSize) -> [ScheduledDanmaku] {
+    private func livePlaybackTimeMs() -> Double {
+        let sec = player.currentTime().seconds
+        if sec.isFinite && sec >= 0 {
+            return sec * 1000.0
+        }
+        return Double(fallbackTimeMs)
+    }
+
+    private static func computeSchedule(
+        items: [DanmakuItem],
+        viewportSize: CGSize,
+        settings: DanmakuSettings
+    ) -> [ScheduledDanmaku] {
         guard viewportSize.width > 0, viewportSize.height > 0 else { return [] }
         let fontPx = CGFloat(settings.fontSize)
         let lineHeight = max(fontPx + 4, fontPx * CGFloat(settings.lineHeightTenths) / 10.0)

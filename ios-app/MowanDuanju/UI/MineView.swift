@@ -313,7 +313,7 @@ struct MineView: View {
                 Text("v0.16.30 · 东方水墨主题 · 原生 AVPlayer 硬件解码")
                     .font(.caption)
                     .foregroundStyle(palette.muted)
-                Text("手势：长按画面 2×/3× 倍速 · 下滑下一集 · 上滑上一集 · 横滑快进")
+                Text("手势：长按画面 2×/3× 倍速 · 上滑下一集 · 下滑上一集 · 横滑快进")
                     .font(.caption2)
                     .foregroundStyle(palette.muted.opacity(0.9))
             }
