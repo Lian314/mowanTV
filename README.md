@@ -10,13 +10,13 @@
 
 ## 三端下载（GitHub Releases）
 
-前往最新统一发布页 **[Releases (`v0.16.30`)](https://github.com/Lian314/mowanTV/releases/latest)** 一站下载三端安装包：
+前往最新统一发布页 **[Releases (`v0.16.36`)](https://github.com/Lian314/mowanTV/releases/latest)** 一站下载三端安装包：
 
 | 平台 | 包名 | 安装包 |
 | --- | --- | --- |
-| **iOS 26 / iPadOS 26**（iPhone / iPad 通用） | `com.mowanduanju.ios` | `mowan-duanju-ios-v0.16.30-universal-unsigned.ipa`（无签，支持 AltStore / SideStore / Sideloadly / 巨魔 / 爱思助手 / 自签） |
-| **Android 手机 / 折叠屏**（Android 6.0+） | `com.mowanduanju.mobile` | [mowan-duanju-android-mobile-v0.16.30-universal.apk](releases/mowan-duanju-android-mobile-v0.16.30-universal.apk) |
-| **Android TV 电视遥控版**（Android 6.0+） | `com.mowanduanju.tv` | [mowan-duanju-android-tv-v0.16.30-universal.apk](releases/mowan-duanju-android-tv-v0.16.30-universal.apk) |
+| **iOS 26 / iPadOS 26**（iPhone / iPad 通用） | `com.mowanduanju.ios` | `mowan-duanju-ios-v0.16.36-universal-unsigned.ipa`（无签，支持 AltStore / SideStore / Sideloadly / 巨魔 / 爱思助手 / 自签） |
+| **Android 手机 / 折叠屏**（Android 6.0+） | `com.mowanduanju.mobile` | [mowan-duanju-android-mobile-v0.16.36-universal.apk](releases/mowan-duanju-android-mobile-v0.16.36-universal.apk) |
+| **Android TV 电视遥控版**（Android 6.0+） | `com.mowanduanju.tv` | [mowan-duanju-android-tv-v0.16.36-universal.apk](releases/mowan-duanju-android-tv-v0.16.36-universal.apk) |
 
 ## 仓库架构
 

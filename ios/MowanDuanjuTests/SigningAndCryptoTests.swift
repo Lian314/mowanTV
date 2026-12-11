@@ -219,4 +219,54 @@ final class SigningAndCryptoTests: XCTestCase {
         XCTAssertEqual(compressed[1], 0x8B)
         XCTAssertEqual(compressed[2], 0x08)
     }
+
+    // MARK: - App Search HTTP 444 Fallback Payload Parsing
+
+    func testAppSearchPayloadParsesMultiSeasonLynxDataAndCursors() throws {
+        let json = """
+        {
+          "code": 0,
+          "search_tabs": [
+            {
+              "tab_type": 19,
+              "has_more": 1,
+              "search_id": "sid_123",
+              "passback": "pb_456",
+              "next_offset": "20",
+              "data": [
+                {
+                  "cell_name": "战神归来",
+                  "video_data": [
+                    {
+                      "series_id": "70001",
+                      "series_name": "<em>战神</em>归来第一季",
+                      "cover": "https://img.example/1.jpg",
+                      "episode_cnt": 80,
+                      "sub_title": "都市 · 逆袭"
+                    },
+                    {
+                      "series_id": "70002",
+                      "series_name": "战神归来第二季",
+                      "cover_url": "https://img.example/2.jpg",
+                      "episode_cnt": 60,
+                      "sub_title": "都市 · 热血"
+                    }
+                  ],
+                  "lynx_data": "{\\"cell_data\\":[{\\"book_id\\":\\"70003\\",\\"video_data\\":{\\"series_id\\":\\"70003\\",\\"title\\":\\"无关推荐剧\\",\\"cover\\":\\"https://img.example/3.jpg\\"}}]}"
+                }
+              ]
+            }
+          ]
+        }
+        """
+        let page = try ContentAPI.parseAppSearchPayload(json, tabType: 19, keyword: "战神归来第一季")
+        XCTAssertTrue(page.hasMore)
+        XCTAssertEqual(page.searchId, "sid_123")
+        XCTAssertEqual(page.passback, "pb_456")
+        XCTAssertEqual(page.nextOffset, 20)
+        // Keeps exact season + second season (strips 第X季), filters unrelated recommendation
+        XCTAssertEqual(page.items.map(\.id), ["70001", "70002"])
+        XCTAssertEqual(page.items[0].title, "战神归来第一季")
+        XCTAssertEqual(page.items[0].badge, "全 80 集")
+    }
 }

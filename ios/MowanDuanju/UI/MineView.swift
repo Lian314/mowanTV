@@ -310,7 +310,7 @@ struct MineView: View {
                 Text("魔丸短剧 · iOS / iPadOS 26")
                     .font(.system(.headline, design: .serif, weight: .bold))
                     .foregroundStyle(palette.text)
-                Text("v0.16.30 · 东方水墨主题 · 原生 AVPlayer 硬件解码")
+                Text("v0.16.36 · 东方水墨主题 · 原生 AVPlayer 硬件解码")
                     .font(.caption)
                     .foregroundStyle(palette.muted)
                 Text("手势：长按画面 2×/3× 倍速 · 上滑下一集 · 下滑上一集 · 横滑快进")

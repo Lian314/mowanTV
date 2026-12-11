@@ -28,8 +28,8 @@ android {
         if (!legacyAudio) minSdk = 23
         buildConfigField("boolean", "LEGACY_AUDIO", legacyAudio.toString())
         targetSdk = 36
-        versionCode = System.getenv("MOWAN_VERSION_CODE")?.toInt() ?: 51
-        versionName = System.getenv("MOWAN_VERSION_NAME") ?: "0.16.30"
+        versionCode = System.getenv("MOWAN_VERSION_CODE")?.toInt() ?: 52
+        versionName = System.getenv("MOWAN_VERSION_NAME") ?: "0.16.36"
     }
     // Publish explicit ARM installer choices plus a universal updater fallback.
     splits {

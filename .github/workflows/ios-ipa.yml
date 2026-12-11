@@ -89,7 +89,7 @@ jobs:
           rm -rf build/ipa_staging build/output
           mkdir -p build/ipa_staging/Payload build/output
           cp -R "$APP_PATH" build/ipa_staging/Payload/MowanDuanju.app
-          IPA_NAME="mowan-duanju-ios-v0.16.30-universal-unsigned.ipa"
+          IPA_NAME="mowan-duanju-ios-v0.16.36-universal-unsigned.ipa"
           (cd build/ipa_staging && zip -r -y "../output/$IPA_NAME" Payload)
           ls -lh "build/output/$IPA_NAME"
           shasum -a 256 "build/output/$IPA_NAME" | tee "build/output/$IPA_NAME.sha256"
@@ -103,29 +103,32 @@ jobs:
             ios/build/output/*.sha256
           retention-days: 90
 
-      - name: Publish Unified 3-Platform GitHub Release (v0.16.30)
+      - name: Publish Unified 3-Platform GitHub Release (v0.16.36)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="v0.16.30"
-          TITLE="魔丸短剧 v0.16.30（iOS/iPadOS · Android 手机/折叠屏 · Android TV）"
-          IPA_FILE="ios/build/output/mowan-duanju-ios-v0.16.30-universal-unsigned.ipa"
-          IPA_SHA="ios/build/output/mowan-duanju-ios-v0.16.30-universal-unsigned.ipa.sha256"
-          MOBILE_APK="releases/mowan-duanju-android-mobile-v0.16.30-universal.apk"
-          TV_APK="releases/mowan-duanju-android-tv-v0.16.30-universal.apk"
+          TAG="v0.16.36"
+          TITLE="魔丸短剧 v0.16.36（iOS/iPadOS · Android 手机/折叠屏 · Android TV）"
+          IPA_FILE="ios/build/output/mowan-duanju-ios-v0.16.36-universal-unsigned.ipa"
+          IPA_SHA="ios/build/output/mowan-duanju-ios-v0.16.36-universal-unsigned.ipa.sha256"
+          MOBILE_APK="releases/mowan-duanju-android-mobile-v0.16.36-universal.apk"
+          TV_APK="releases/mowan-duanju-android-tv-v0.16.36-universal.apk"
 
           FILES=("$IPA_FILE" "$IPA_SHA")
           [ -f "$MOBILE_APK" ] && FILES+=("$MOBILE_APK")
           [ -f "$TV_APK" ] && FILES+=("$TV_APK")
 
           NOTES=$(cat <<'EOF'
-          ## 魔丸短剧 v0.16.30 三端统一发布
+          ## 魔丸短剧 v0.16.36 三端统一发布
+
+          - 修复搜索接口 HTTP 444 失效问题：自动切换签名匿名 App 搜索会话并保留分季结果与分页游标（iOS / Android 手机 / Android TV 三端同步修复）。
+          - 同步上游分集目录错误码处理、分段流意外断连备用线路恢复与解码降级回退。
 
           | 平台 | 安装包 | 说明 |
           | --- | --- | --- |
-          | **iOS / iPadOS 26+**（iPhone / iPad） | `mowan-duanju-ios-v0.16.30-universal-unsigned.ipa` | 无签通用包，支持 AltStore / SideStore / Sideloadly / 爱思助手 / 巨魔 / 自签安装 |
-          | **Android 手机 / 折叠屏**（Android 6.0+） | `mowan-duanju-android-mobile-v0.16.30-universal.apk` | 已签名通用版（`arm64-v8a` / `armeabi-v7a`），含长按 2×/3× 倍速、上滑下一集/下滑上一集、折叠屏大屏无缝旋转 |
-          | **Android TV 电视遥控版**（Android 6.0+） | `mowan-duanju-android-tv-v0.16.30-universal.apk` | 已签名通用版，水墨书法大屏 UI + Leanback TV 横幅 + 遥控方向键全链路焦点适配 |
+          | **iOS / iPadOS 26+**（iPhone / iPad） | `mowan-duanju-ios-v0.16.36-universal-unsigned.ipa` | 无签通用包，支持 AltStore / SideStore / Sideloadly / 爱思助手 / 巨魔 / 自签安装 |
+          | **Android 手机 / 折叠屏**（Android 6.0+） | `mowan-duanju-android-mobile-v0.16.36-universal.apk` | 已签名通用版（`arm64-v8a` / `armeabi-v7a`），含长按 2×/3× 倍速、上滑下一集/下滑上一集、折叠屏大屏无缝旋转 |
+          | **Android TV 电视遥控版**（Android 6.0+） | `mowan-duanju-android-tv-v0.16.36-universal.apk` | 已签名通用版，水墨书法大屏 UI + Leanback TV 横幅 + 遥控方向键全链路焦点适配 |
           EOF
           )
 

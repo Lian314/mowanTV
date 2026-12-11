@@ -42,9 +42,22 @@ actor ContentAPI {
         return URLSession(configuration: cfg)
     }()
 
+    private struct AppSearchCursor: Sendable {
+        let searchId: String
+        let passback: String
+        let offset: Int?
+        let updatedAt: Date
+        let hasMore: Bool
+        let deviceId: String
+    }
+
     private var detailCache: [String: SeriesDetail] = [:]
     private var relatedCache: [String: [RelatedWork]] = [:]
     private var rankCache: [RankBoard: (Date, RankSnapshot)] = [:]
+    private var appSearchRoutes: [String] = []
+    private var preferAppSearch = false
+    private var searchCursors: [String: AppSearchCursor] = [:]
+    private var searchSignerCache: (deviceId: String, signer: RequestSigner)?
 
     private static let playHosts = [
         "api5-normal-sinfonlineb.fqnovel.com",
@@ -142,16 +155,39 @@ actor ContentAPI {
         return out
     }
 
+    /// Keep website pagination while available; on HTTP 444 seamlessly switch to signed anonymous App Search
+    /// across both comic (`tab_type=19`) and short-drama (`tab_type=11`) tabs with cursor pagination.
     func search(keyword: String, page: Int = 1) async throws -> CatalogPage {
-        let clean = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !clean.isEmpty else { return CatalogPage(items: [], hasMore: false, ranking: nil) }
-        let encoded = RequestSigner.encodeComponent(String(clean.prefix(80)))
+        let clean = String(keyword.trimmingCharacters(in: .whitespacesAndNewlines).prefix(80))
+        guard !clean.isEmpty, (1...100).contains(page) else {
+            return CatalogPage(items: [], hasMore: false, ranking: nil)
+        }
+        if preferAppSearch || appSearchRoutes.contains(clean) {
+            return try await appSearchAll(keyword: clean, page: page)
+        }
+        do {
+            return try await websiteSearch(keyword: clean, page: page)
+        } catch APIError.http(444) {
+            preferAppSearch = true
+            if !appSearchRoutes.contains(clean) {
+                appSearchRoutes.append(clean)
+                if appSearchRoutes.count > 100 { appSearchRoutes.removeFirst() }
+            }
+            if page > 1 {
+                return try await appSearchAll(keyword: clean, page: 1)
+            }
+            return try await appSearchAll(keyword: clean, page: 1)
+        }
+    }
+
+    private func websiteSearch(keyword: String, page: Int) async throws -> CatalogPage {
+        let encoded = RequestSigner.encodeComponent(keyword)
         let raw = try await fetchText("\(site)/api/search/result?query=\(encoded)&page=\(page)", keepFullUA: true)
         guard let root = try? JSONSerialization.jsonObject(with: Data(raw.utf8)) as? [String: Any],
               let rows = root["searchList"] as? [[String: Any]] else {
             throw APIError.message("搜索响应格式已变化，请稍后重试")
         }
-        let items = Self.prioritizeSearch(Self.dedupeValid(rows.map(Self.parseCard)), keyword: clean)
+        let items = Self.prioritizeSearch(Self.dedupeValid(rows.map(Self.parseCard)), keyword: keyword)
         let hasMore: Bool
         if let hm = root["hasMore"] as? Bool {
             hasMore = hm
@@ -161,6 +197,112 @@ actor ContentAPI {
             hasMore = !rows.isEmpty && page < 100
         }
         return CatalogPage(items: items, hasMore: !rows.isEmpty && page < 100 && hasMore, ranking: nil)
+    }
+
+    private func appSearchAll(keyword: String, page: Int) async throws -> CatalogPage {
+        // Query both Comic (19) and Short Drama (11) tabs, matching Android ContentType.entries
+        let tabTypes = [19, 11]
+        var allItems: [Series] = []
+        var anyMore = false
+        for tab in tabTypes {
+            let res = try await appSearch(keyword: keyword, page: page, tabType: tab)
+            allItems.append(contentsOf: res.items)
+            if res.hasMore { anyMore = true }
+        }
+        let combined = Self.prioritizeSearch(Self.dedupeValid(allItems), keyword: keyword)
+        return CatalogPage(items: combined, hasMore: anyMore && page < 100, ranking: nil)
+    }
+
+    private func appSearch(keyword: String, page: Int, tabType: Int) async throws -> CatalogPage {
+        let profile = try await PlaybackDeviceSession.shared.profile()
+        let deviceId = orderedLookup(profile.values, "device_id") ?? ""
+        let baseValues = mergedOrdered(profile.values, [
+            ("version_code", "72232"),
+            ("manifest_version_code", "72232"),
+            ("update_version_code", "72232"),
+            ("pv_player", "72232"),
+            ("version_name", "7.2.2.32"),
+        ])
+
+        let activeSigner: RequestSigner
+        if let cached = searchSignerCache, cached.deviceId == deviceId {
+            activeSigner = cached.signer
+        } else {
+            let created = RequestSigner(device: baseValues, mobileV5: false)
+            searchSignerCache = (deviceId, created)
+            activeSigner = created
+        }
+
+        let now = Date()
+        // Prune expired (>300s) or mismatched-device cursors; clear keyword cursors on fresh page 1
+        searchCursors = searchCursors.filter { key, cur in
+            let age = now.timeIntervalSince(cur.updatedAt)
+            guard age >= 0 && age <= 300 && cur.deviceId == deviceId else { return false }
+            if page == 1 && key.hasPrefix("\(tabType)|\(keyword)|") { return false }
+            return true
+        }
+
+        let prevKey = "\(tabType)|\(keyword)|\(page - 1)"
+        let cursor = searchCursors[prevKey]
+        if page > 1 && cursor == nil {
+            throw APIError.message("搜索结果已过期，请从第 1 页重新搜索")
+        }
+        if let c = cursor, !c.hasMore {
+            rememberSearchCursor(
+                key: "\(tabType)|\(keyword)|\(page)",
+                cursor: AppSearchCursor(
+                    searchId: c.searchId,
+                    passback: c.passback,
+                    offset: c.offset,
+                    updatedAt: now,
+                    hasMore: false,
+                    deviceId: deviceId
+                )
+            )
+            return CatalogPage(items: [], hasMore: false, ranking: nil)
+        }
+
+        var extra: [(String, String)] = [
+            ("query", keyword),
+            ("count", "20"),
+            ("offset", String(cursor?.offset ?? ((page - 1) * 20))),
+            ("tab_type", String(tabType)),
+            ("bookshelf_search_plan", "4"),
+            ("use_correct", "true"),
+            ("user_is_login", "0"),
+        ]
+        if let c = cursor {
+            if !c.searchId.isEmpty { extra.append(("search_id", c.searchId)) }
+            if !c.passback.isEmpty { extra.append(("passback", c.passback)) }
+        }
+
+        let queryValues = mergedOrdered(baseValues, extra)
+        let signed = try activeSigner.sign(
+            base: "https://api5-normal-sinfonlinea.fqnovel.com/reading/bookapi/search/tab/v",
+            values: queryValues,
+            identity: queryValues
+        )
+        let raw = try await fetchSignedText(signed, cookie: profile.cookie, anonymous: true)
+        let parsed = try Self.parseAppSearchPayload(raw, tabType: tabType, keyword: keyword)
+        rememberSearchCursor(
+            key: "\(tabType)|\(keyword)|\(page)",
+            cursor: AppSearchCursor(
+                searchId: parsed.searchId,
+                passback: parsed.passback,
+                offset: parsed.nextOffset,
+                updatedAt: Date(),
+                hasMore: parsed.hasMore,
+                deviceId: deviceId
+            )
+        )
+        return CatalogPage(items: parsed.items, hasMore: parsed.hasMore && page < 100, ranking: nil)
+    }
+
+    private func rememberSearchCursor(key: String, cursor: AppSearchCursor) {
+        searchCursors[key] = cursor
+        if searchCursors.count > 100, let oldest = searchCursors.min(by: { $0.value.updatedAt < $1.value.updatedAt })?.key {
+            searchCursors.removeValue(forKey: oldest)
+        }
     }
 
     // MARK: - Series Detail & Related Works
@@ -214,9 +356,15 @@ actor ContentAPI {
                 guard let root = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [String: Any] else {
                     throw APIError.message("完整分集响应格式异常")
                 }
-                let ok = (root["code"] as? Int == 0) || (root["Code"] as? Int == 0)
+                let code = root["code"] as? Int ?? root["Code"] as? Int
+                let ok = (code == 0)
                     || ((root["message"] as? String)?.caseInsensitiveCompare("SUCCESS") == .orderedSame)
-                guard ok else { throw APIError.message("完整分集接口暂不可用") }
+                if !ok {
+                    if code == 101104 {
+                        throw APIError.message("该剧暂不支持获取完整分集（错误码 101104），请先观看其他剧集。")
+                    }
+                    throw APIError.message("完整分集接口暂不可用")
+                }
                 let rows = (root["data"] as? [String: Any])?["item_data_list"] as? [[String: Any]] ?? []
                 let ids = rows.map { Self.str($0, "item_id") }
                 if let valid = Self.validEpisodes(ids, expected: expected) {
@@ -631,18 +779,26 @@ actor ContentAPI {
         return String(data: data, encoding: .utf8) ?? ""
     }
 
-    private func fetchSignedText(_ signed: RequestSigner.SignedRequest) async throws -> String {
+    private func fetchSignedText(
+        _ signed: RequestSigner.SignedRequest,
+        cookie: String = "",
+        anonymous: Bool = false
+    ) async throws -> String {
         guard let url = URL(string: signed.url) else { throw APIError.message("请求地址无效") }
         var req = URLRequest(url: url)
         req.setValue(VendorConstants.videoUA, forHTTPHeaderField: "User-Agent")
         req.setValue("zh-CN,zh;q=0.9", forHTTPHeaderField: "Accept-Language")
         for (k, v) in signed.headers { req.setValue(v, forHTTPHeaderField: k) }
+        if !cookie.isEmpty {
+            req.setValue(cookie, forHTTPHeaderField: "Cookie")
+        }
         if let body = signed.body {
             req.httpMethod = "POST"
             req.httpBody = body
             req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
         }
-        let (data, resp) = try await session.data(for: req)
+        let transport = anonymous ? anonymousSession : session
+        let (data, resp) = try await transport.data(for: req)
         guard let http = resp as? HTTPURLResponse else { throw APIError.message("网络请求失败") }
         guard (200...299).contains(http.statusCode) else { throw APIError.http(http.statusCode) }
         return String(data: data, encoding: .utf8) ?? ""
@@ -952,15 +1108,133 @@ actor ContentAPI {
         )
     }
 
-    private static func prioritizeSearch(_ items: [Series], keyword: String) -> [Series] {
-        let q = keyword.lowercased().filter { $0.isLetter || $0.isNumber }
+    struct AppSearchParsedPage: Sendable {
+        let items: [Series]
+        let hasMore: Bool
+        let searchId: String
+        let passback: String
+        let nextOffset: Int?
+    }
+
+    static func parseAppSearchPayload(_ body: String, tabType: Int, keyword: String) throws -> AppSearchParsedPage {
+        let cleaned = body.hasPrefix("\u{FEFF}") ? String(body.dropFirst()) : body
+        guard !cleaned.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw APIError.message("搜索服务返回空内容，请稍后重试")
+        }
+        guard let root = try? JSONSerialization.jsonObject(with: Data(cleaned.utf8)) as? [String: Any] else {
+            throw APIError.message("搜索服务返回了无法识别的内容，请稍后重试")
+        }
+        let code = int(root, "code", fallback: int(root, "Code", fallback: -1))
+        guard code == 0 else {
+            throw APIError.message("搜索服务暂不可用（错误码 \(code)），请稍后重试")
+        }
+        let tabs = (root["search_tabs"] as? [[String: Any]])
+            ?? ((root["data"] as? [String: Any])?["search_tabs"] as? [[String: Any]])
+        guard let tabs else {
+            throw APIError.message("搜索数据格式已变化，需要更新内容接口")
+        }
+        guard let tab = tabs.first(where: { int($0, "tab_type", fallback: -1) == tabType }) else {
+            throw APIError.message("搜索分类暂不可用，请稍后重试")
+        }
+        guard let rows = tab["data"] as? [[String: Any]] else {
+            throw APIError.message("搜索列表格式已变化，需要更新内容接口")
+        }
+
+        var items: [Series] = []
+        for cell in rows {
+            var cells: [[String: Any]] = [cell]
+            if let embedded = jsonDict(cell["lynx_data"]),
+               let nested = embedded["cell_data"] as? [[String: Any]] {
+                cells.append(contentsOf: nested)
+            }
+            for row in cells {
+                let videos: [[String: Any]]
+                if let arr = row["video_data"] as? [[String: Any]] {
+                    videos = arr
+                } else if let obj = row["video_data"] as? [String: Any] {
+                    videos = [obj]
+                } else {
+                    videos = []
+                }
+                for video in videos {
+                    let id = firstNonEmpty(
+                        str(video, "series_id"),
+                        str(row, "book_id"),
+                        str(row, "search_result_id")
+                    )
+                    let highlightTitle = str(
+                        (row["search_high_light"] as? [String: Any])?["title"] as? [String: Any] ?? [:],
+                        "text"
+                    )
+                    let rawTitle = firstNonEmpty(
+                        str(video, "series_name"),
+                        str(video, "series_title"),
+                        str(video, "title"),
+                        highlightTitle,
+                        str(row, "cell_name")
+                    )
+                    let title = stripHTMLTags(rawTitle)
+                    guard isNumericId(id), !title.isEmpty else { continue }
+                    let count = int(video, "episode_cnt")
+                    let cover = cleanUrl(firstNonEmpty(
+                        str(video, "cover"),
+                        str(video, "cover_url"),
+                        str(video, "series_cover")
+                    ))
+                    let desc = firstNonEmpty(str(video, "video_desc"), str(video, "series_intro"))
+                    let badge = count > 0 ? "全 \(count) 集" : str(video, "rec_text")
+                    items.append(Series(
+                        id: id,
+                        title: title,
+                        cover: cover,
+                        description: desc,
+                        badge: badge,
+                        tags: str(video, "sub_title")
+                    ))
+                }
+            }
+        }
+
+        let hasMore: Bool
+        if let b = tab["has_more"] as? Bool {
+            hasMore = b
+        } else if let n = tab["has_more"] as? NSNumber {
+            hasMore = n.intValue != 0
+        } else if let s = tab["has_more"] as? String {
+            hasMore = s == "1" || s.caseInsensitiveCompare("true") == .orderedSame
+        } else {
+            hasMore = false
+        }
+
+        let nextOffsetStr = str(tab, "next_offset")
+        let nextOffset = Int(nextOffsetStr).flatMap { $0 >= 0 ? $0 : nil }
+        return AppSearchParsedPage(
+            items: prioritizeSearch(dedupeValid(items), keyword: keyword),
+            hasMore: hasMore,
+            searchId: str(tab, "search_id"),
+            passback: str(tab, "passback"),
+            nextOffset: nextOffset
+        )
+    }
+
+    static func prioritizeSearch(_ items: [Series], keyword: String) -> [Series] {
+        let q = normalizedSearchKey(keyword)
         guard !q.isEmpty else { return items }
         if q.contains(where: { $0.isASCII && $0.isLetter }) && q.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber) }) {
             return items
         }
-        return items.sorted { a, b in
-            let ta = a.title.lowercased().filter { $0.isLetter || $0.isNumber }
-            let tb = b.title.lowercased().filter { $0.isLetter || $0.isNumber }
+        let seriesQuery = q.replacingOccurrences(
+            of: #"第[零〇一二三四五六七八九十百千万两0-9]+[季部集]"#,
+            with: "",
+            options: .regularExpression
+        )
+        let matching = items.filter { item in
+            let t = normalizedSearchKey(item.title)
+            return t.contains(q) || (seriesQuery.count >= 2 && t.contains(seriesQuery))
+        }
+        return matching.sorted { a, b in
+            let ta = normalizedSearchKey(a.title)
+            let tb = normalizedSearchKey(b.title)
             func rank(_ t: String) -> Int {
                 if t == q { return 0 }
                 if t.hasPrefix(q) { return 1 }
@@ -969,6 +1243,21 @@ actor ContentAPI {
             }
             return rank(ta) < rank(tb)
         }
+    }
+
+    private static func normalizedSearchKey(_ value: String) -> String {
+        value.precomposedStringWithCompatibilityMapping
+            .lowercased()
+            .filter { $0.isLetter || $0.isNumber }
+    }
+
+    private static func stripHTMLTags(_ value: String) -> String {
+        let noTags = value.replacingOccurrences(of: #"<[^>]+>"#, with: "", options: .regularExpression)
+        return htmlUnescape(noTags).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private static func firstNonEmpty(_ values: String...) -> String {
+        values.first(where: { !$0.isEmpty }) ?? ""
     }
 
     private static func validEpisodes(_ raw: [Any]?, expected: Int) -> [String]? {

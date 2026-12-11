@@ -280,7 +280,7 @@ class MobilePlaybackTest {
         assertEquals("mobile-model=200/0B", (primary.suppressed.single() as PlaybackDiagnosticException).detail)
         val tab = error.suppressed.filterIsInstance<PlaybackDiagnosticException>().single()
         assertTrue(tab.detail.startsWith("video-tab ") && tab.detail.endsWith("=timeout"))
-        assertEquals(listOf("POST", "GET", "GET"), requests.map { it.method })
+        assertEquals(listOf("POST", "GET", "GET", "GET"), requests.map { it.method })
     }
 
     @Test fun tabDeadlineUsesAnAlternateWithinTheSamePlaybackDeadline() {
@@ -345,7 +345,7 @@ class MobilePlaybackTest {
         val emptyResponses = error.suppressed.filterIsInstance<EmptyPlaybackResponseException>()
         assertEquals(2, emptyResponses.size)
         assertTrue(emptyResponses.none { it.allPlaybackModelsEmpty })
-        assertEquals(listOf("POST", "GET", "GET"), requests.map { it.method })
+        assertEquals(listOf("POST", "GET", "GET", "GET"), requests.map { it.method })
     }
 
     @Test fun tabDenialDoesNotTryAnAlternateHost() {
@@ -394,6 +394,30 @@ class MobilePlaybackTest {
         assertEquals("stage=mobile-model", error.detail)
         assertFalse(error.allPlaybackModelsEmpty)
         assertEquals(listOf("POST", "GET"), requests.map { it.method })
+    }
+
+    @Test fun bytevc2OnlyPrimaryFallsBackToTheSameEpisodeFromTheTab() {
+        val requests = mutableListOf<Request>()
+        val repository = repositoryWithModels(model(onlyBytevc2 = true), tab = model(), requests = requests)
+        assertEquals(720, repository.streamLadderWithCompatibility("123").renditions.single().quality)
+        assertEquals(listOf("POST", "GET"), requests.map { it.method })
+        assertEquals("123", requests.last().url.queryParameter("video_id"))
+        assertEquals(requests.first().url.queryParameter("iid"), requests.last().url.queryParameter("iid"))
+    }
+
+    @Test fun bytevc2OnlyTabNegotiatesNativeVideoBeforeUsingAnAlternateMobileHost() {
+        val requests = mutableListOf<Request>()
+        val tab = JSONObject(model(onlyBytevc2 = true))
+        tab.getJSONObject("data").getJSONObject("123").getJSONObject("video_model")
+            .put("fallback_api", "https://vas.example.org/video/fplay")
+        val repository = repositoryWithModels("", tab = tab.toString(), requests = requests, compatible = """
+            {"video_info":{"data":{"video_list":[
+              {"vwidth":854,"vheight":480,"codec_type":"h265","main_url":"https://example.org/compatible.mp4"}
+            ]}}}
+        """.trimIndent())
+        assertEquals(480, repository.streamLadderWithCompatibility("123").renditions.single().quality)
+        assertEquals(listOf("POST", "GET", "GET"), requests.map { it.method })
+        assertEquals("1", requests.last().url.queryParameter("codec_type"))
     }
 
     @Test fun bytevc2OnlyTabModelUsesAlternateMobileHostWithTheSameIdentity() {
@@ -464,6 +488,7 @@ class MobilePlaybackTest {
         alternateMobile: String? = null,
         alternateTab: String? = null,
         deadlines: MutableList<Pair<Long, Long>>? = null,
+        compatible: String? = null,
     ): ContentRepository {
         val client = OkHttpClient.Builder().addInterceptor { chain ->
             val request = chain.request()
@@ -473,6 +498,7 @@ class MobilePlaybackTest {
             val alternate = request.method == "GET" && request.url.host == PlayRetryPlan.host(1)
             if (request.method == "GET" && tabFailure != null && (!alternate || alternateTab == null)) throw tabFailure
             val body = when {
+                request.url.host == "vas.example.org" -> checkNotNull(compatible) { "Unexpected codec negotiation" }
                 alternate && alternateTab != null -> alternateTab
                 request.method == "GET" -> tab
                 request.url.host == "api5-normal-sinfonlineb.fqnovel.com" ->
