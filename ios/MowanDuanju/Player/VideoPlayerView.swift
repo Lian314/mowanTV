@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import AVFoundation
+import MediaPlayer
 import SwiftUI
 import UIKit
 
@@ -17,6 +18,7 @@ struct VideoPlayerView: View {
     let palette: InkPalette
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
     @State private var library = LibraryStore.shared
     @State private var orientation = OrientationManager.shared
 
@@ -62,6 +64,16 @@ struct VideoPlayerView: View {
 
     @State private var timeObserver: Any?
     @State private var endObserver: NSObjectProtocol?
+    @State private var bgObserver: NSObjectProtocol?
+    @State private var fgObserver: NSObjectProtocol?
+    @State private var interruptionObserver: NSObjectProtocol?
+    @State private var routeChangeObserver: NSObjectProtocol?
+    @State private var remoteTargets: [(MPRemoteCommand, Any)] = []
+    @State private var appInBackground = false
+    @State private var pauseWasInterruption = false
+    @State private var bgTaskId: UIBackgroundTaskIdentifier = .invalid
+    @State private var nowPlayingArtwork: MPMediaItemArtwork?
+    @State private var artworkTask: Task<Void, Never>?
 
     init(detail: SeriesDetail, episodeIndex: Int, startPositionMs: Int64 = 0, palette: InkPalette) {
         self.detail = detail
@@ -96,6 +108,11 @@ struct VideoPlayerView: View {
                     AVPlayerLayerHost(
                         player: player,
                         frameMode: library.frameMode,
+                        isInBackground: PlaybackPolicy.shouldDetachVideoLayer(
+                            isInBackground: appInBackground,
+                            backgroundAudioEnabled: library.backgroundAudio
+                        ),
+                        allowBackgroundAudio: library.backgroundAudio,
                         onVideoRectChanged: { rect, natural in
                             videoRect = rect
                             if natural.width > 0 && natural.height > 0 {
@@ -211,6 +228,12 @@ struct VideoPlayerView: View {
             .onAppear {
                 orientation.syncFromGeometry(size: outerGeo.size)
             }
+            .onChange(of: scenePhase) { _, phase in
+                handleScenePhase(phase)
+            }
+            .onChange(of: library.backgroundAudio) { _, enabled in
+                applyBackgroundAudioPolicy(enabled: enabled)
+            }
         }
         .ignoresSafeArea()
         .environment(\.colorScheme, .dark)
@@ -220,11 +243,13 @@ struct VideoPlayerView: View {
         .onAppear {
             configureAudioSession()
             installObservers()
+            installBackgroundAndRemoteControls()
             loadEpisode(initialEpisodeIndex, seekMs: initialPositionMs)
         }
         .onDisappear {
             saveCurrentProgress(completed: false)
             cleanupObservers()
+            removeBackgroundAndRemoteControls()
             playbackTask?.cancel()
             loadTimeoutTask?.cancel()
             danmakuTask?.cancel()
@@ -232,6 +257,7 @@ struct VideoPlayerView: View {
             hintFadeTask?.cancel()
             player.pause()
             player.replaceCurrentItem(with: nil)
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
             orientation.resetSoftRotation()
         }
         .sheet(isPresented: $showEpisodes) {
@@ -269,6 +295,7 @@ struct VideoPlayerView: View {
                 Button(PlaybackPolicy.speedLabel(sp) + (sp == library.playbackSpeed ? " ✓" : "")) {
                     library.playbackSpeed = sp
                     if isPlaying && boostingSpeed == nil { player.rate = sp }
+                    updateNowPlayingInfo()
                 }
             }
             Button("取消", role: .cancel) {}
@@ -404,6 +431,14 @@ struct VideoPlayerView: View {
                         showComments = true
                     }
                     hudChip(
+                        icon: "headphones",
+                        label: library.backgroundAudio ? "后台听开" : "后台听关"
+                    ) {
+                        library.backgroundAudio.toggle()
+                        flashHint(library.backgroundAudio ? "切后台将保持声音播放" : "已关闭后台声音播放")
+                        scheduleHUDHide()
+                    }
+                    hudChip(
                         icon: library.isFavorite(detail.series.id) ? "heart.fill" : "heart",
                         label: library.isFavorite(detail.series.id) ? "已藏" : "收藏"
                     ) {
@@ -457,6 +492,8 @@ struct VideoPlayerView: View {
         let session = AVAudioSession.sharedInstance()
         try? session.setCategory(.playback, mode: .moviePlayback, options: [.allowAirPlay])
         try? session.setActive(true)
+        player.audiovisualBackgroundPlaybackPolicy = library.backgroundAudio ? .continuesIfPossible : .pauses
+        player.preventsDisplaySleepDuringVideoPlayback = true
     }
 
     private func installObservers() {
@@ -467,15 +504,27 @@ struct VideoPlayerView: View {
                 if sec.isFinite && sec >= 0 && !scrubbing {
                     currentTimeSec = sec
                 }
+                var shouldRefreshNowPlaying = false
                 if let dur = player.currentItem?.duration.seconds, dur.isFinite && dur > 0 {
+                    if abs(durationSec - dur) > 0.5 {
+                        shouldRefreshNowPlaying = true
+                    }
                     durationSec = dur
-                    loadDanmakuIfNeeded(for: Int64(currentTimeSec * 1000))
+                    if !appInBackground {
+                        loadDanmakuIfNeeded(for: Int64(currentTimeSec * 1000))
+                    }
                 }
                 let playingNow = player.timeControlStatus == .playing || player.rate > 0
+                if isPlaying != playingNow {
+                    shouldRefreshNowPlaying = true
+                }
                 isPlaying = playingNow
                 if !loading && (player.timeControlStatus == .playing || durationSec > 0) {
                     loadTimeoutTask?.cancel()
                     if loadTimedOut { loadTimedOut = false }
+                }
+                if shouldRefreshNowPlaying && (!appInBackground || library.backgroundAudio) {
+                    updateNowPlayingInfo()
                 }
             }
         }
@@ -492,6 +541,7 @@ struct VideoPlayerView: View {
                 } else {
                     isPlaying = false
                     showHUD = true
+                    updateNowPlayingInfo()
                 }
             }
         }
@@ -537,35 +587,67 @@ struct VideoPlayerView: View {
         }
 
         let epId = detail.episodes[index]
+        if library.backgroundAudio {
+            beginBackgroundTransitionTask()
+        }
         playbackTask = Task {
             do {
                 let fetchedLadder = try await ContentAPI.shared.streamLadder(episodeId: epId)
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled else {
+                    await MainActor.run { endBackgroundTransitionTask() }
+                    return
+                }
                 guard let chosen = fetchedLadder.select(maxQuality: library.maxQuality) else {
                     throw ContentAPI.APIError.message("本集暂无可播清晰度")
                 }
                 let localURL = try await LocalVideoProxy.shared.prepareStream(for: chosen)
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled else {
+                    await MainActor.run { endBackgroundTransitionTask() }
+                    return
+                }
+
+                let item = AVPlayerItem(url: localURL)
+                let loadedDuration = try? await item.asset.load(.duration)
+                let preloadedSec: Double = {
+                    guard let d = loadedDuration else { return 0 }
+                    let s = CMTimeGetSeconds(d)
+                    return (s.isFinite && s > 0) ? s : 0
+                }()
+                guard !Task.isCancelled else {
+                    await MainActor.run { endBackgroundTransitionTask() }
+                    return
+                }
 
                 await MainActor.run {
                     self.ladder = fetchedLadder
                     self.activeRendition = chosen
-                    let item = AVPlayerItem(url: localURL)
+                    if preloadedSec > 0 {
+                        self.durationSec = preloadedSec
+                    }
+                    player.audiovisualBackgroundPlaybackPolicy = library.backgroundAudio ? .continuesIfPossible : .pauses
                     player.replaceCurrentItem(with: item)
                     if seekMs > 1000 {
                         player.seek(to: CMTime(value: seekMs, timescale: 1000))
                     }
                     player.playImmediately(atRate: library.playbackSpeed)
+                    self.pauseWasInterruption = false
                     self.isPlaying = true
                     self.loading = false
+                    self.updateNowPlayingInfo()
+                    self.endBackgroundTransitionTask()
                     scheduleHUDHide()
                 }
             } catch {
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled else {
+                    await MainActor.run { endBackgroundTransitionTask() }
+                    return
+                }
                 await MainActor.run {
                     self.loading = false
                     self.loadTimeoutTask?.cancel()
                     self.errorMessage = error.localizedDescription
+                    self.endBackgroundTransitionTask()
+                    self.updateNowPlayingInfo()
                 }
             }
         }
@@ -628,17 +710,20 @@ struct VideoPlayerView: View {
     }
 
     private func togglePlayPause() {
+        pauseWasInterruption = false
         if isPlaying {
             player.pause()
             isPlaying = false
             saveCurrentProgress(completed: false)
             flashPlayPause(playing: false)
         } else {
+            try? AVAudioSession.sharedInstance().setActive(true)
             player.playImmediately(atRate: library.playbackSpeed)
             isPlaying = true
             flashPlayPause(playing: true)
             scheduleHUDHide()
         }
+        updateNowPlayingInfo()
     }
 
     private func flashPlayPause(playing: Bool) {
@@ -723,7 +808,11 @@ struct VideoPlayerView: View {
     private func seekTo(seconds: Double) {
         let clamped = max(0, min(durationSec, seconds))
         currentTimeSec = clamped
-        player.seek(to: CMTime(seconds: clamped, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        player.seek(to: CMTime(seconds: clamped, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { _ in
+            Task { @MainActor in
+                updateNowPlayingInfo()
+            }
+        }
     }
 
     private func flashHint(_ text: String) {
@@ -778,23 +867,34 @@ struct VideoPlayerView: View {
 private struct AVPlayerLayerHost: UIViewRepresentable {
     let player: AVPlayer
     let frameMode: VideoFrameMode
+    let isInBackground: Bool
+    let allowBackgroundAudio: Bool
     let onVideoRectChanged: (CGRect, CGSize) -> Void
 
     func makeUIView(context: Context) -> PlayerLayerUIView {
         let view = PlayerLayerUIView()
-        view.playerLayer.player = player
+        view.boundPlayer = player
+        view.allowBackgroundAudio = allowBackgroundAudio
+        view.detachedForBackground = isInBackground
+        view.playerLayer.player = isInBackground ? nil : player
         view.onVideoRectChanged = onVideoRectChanged
         applyGravity(to: view.playerLayer)
         return view
     }
 
     func updateUIView(_ uiView: PlayerLayerUIView, context: Context) {
-        if uiView.playerLayer.player !== player {
-            uiView.playerLayer.player = player
+        uiView.boundPlayer = player
+        uiView.allowBackgroundAudio = allowBackgroundAudio
+        uiView.detachedForBackground = isInBackground
+        let desiredPlayer: AVPlayer? = isInBackground ? nil : player
+        if uiView.playerLayer.player !== desiredPlayer {
+            uiView.playerLayer.player = desiredPlayer
         }
         uiView.onVideoRectChanged = onVideoRectChanged
         applyGravity(to: uiView.playerLayer)
-        uiView.emitVideoRect()
+        if !isInBackground {
+            uiView.emitVideoRect()
+        }
     }
 
     private func applyGravity(to layer: AVPlayerLayer) {
@@ -808,8 +908,13 @@ private struct AVPlayerLayerHost: UIViewRepresentable {
     final class PlayerLayerUIView: UIView {
         override static var layerClass: AnyClass { AVPlayerLayer.self }
         var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+        weak var boundPlayer: AVPlayer?
+        var allowBackgroundAudio = true
+        var detachedForBackground = false
         var onVideoRectChanged: ((CGRect, CGSize) -> Void)?
         private var rectObservation: NSKeyValueObservation?
+        private var bgToken: NSObjectProtocol?
+        private var fgToken: NSObjectProtocol?
         private var lastRect: CGRect = .zero
 
         override init(frame: CGRect) {
@@ -818,6 +923,29 @@ private struct AVPlayerLayerHost: UIViewRepresentable {
             rectObservation = playerLayer.observe(\.videoRect, options: [.new]) { [weak self] _, _ in
                 DispatchQueue.main.async { self?.emitVideoRect() }
             }
+            let nc = NotificationCenter.default
+            // Detach playerLayer synchronously before UIKit finishes background transition so AVPlayer continues audio.
+            bgToken = nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.allowBackgroundAudio else { return }
+                    self.detachedForBackground = true
+                    self.playerLayer.player = nil
+                }
+            }
+            fgToken = nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.detachedForBackground = false
+                    if self.playerLayer.player !== self.boundPlayer {
+                        self.playerLayer.player = self.boundPlayer
+                    }
+                }
+            }
+        }
+
+        deinit {
+            if let bgToken { NotificationCenter.default.removeObserver(bgToken) }
+            if let fgToken { NotificationCenter.default.removeObserver(fgToken) }
         }
 
         required init?(coder: NSCoder) { fatalError() }
@@ -828,6 +956,7 @@ private struct AVPlayerLayerHost: UIViewRepresentable {
         }
 
         func emitVideoRect() {
+            guard playerLayer.player != nil else { return }
             let rect = playerLayer.videoRect
             let natural = playerLayer.player?.currentItem?.presentationSize ?? .zero
             if rect != lastRect || natural.width > 0 {
@@ -835,6 +964,266 @@ private struct AVPlayerLayerHost: UIViewRepresentable {
                 onVideoRectChanged?(rect, natural)
             }
         }
+    }
+    // MARK: - Background Audio, Now Playing & Remote Commands
+
+    private func handleScenePhase(_ phase: ScenePhase) {
+        switch phase {
+        case .background:
+            handleDidEnterBackground()
+        case .active:
+            handleWillEnterForeground()
+        default:
+            break
+        }
+    }
+
+    private func applyBackgroundAudioPolicy(enabled: Bool) {
+        player.audiovisualBackgroundPlaybackPolicy = enabled ? .continuesIfPossible : .pauses
+        updateNowPlayingInfo()
+    }
+
+    private func handleDidEnterBackground() {
+        appInBackground = true
+        if PlaybackPolicy.shouldContinueInBackground(
+            enabled: library.backgroundAudio,
+            hasActiveItem: player.currentItem != nil,
+            pausedByUser: !isPlaying
+        ) {
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback, options: [.allowAirPlay])
+            try? AVAudioSession.sharedInstance().setActive(true)
+            player.audiovisualBackgroundPlaybackPolicy = .continuesIfPossible
+            updateNowPlayingInfo()
+        } else {
+            if isPlaying {
+                player.pause()
+                isPlaying = false
+                saveCurrentProgress(completed: false)
+            }
+            if !library.backgroundAudio {
+                MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            } else {
+                updateNowPlayingInfo()
+            }
+        }
+    }
+
+    private func handleWillEnterForeground() {
+        appInBackground = false
+        pauseWasInterruption = false
+        let actuallyPlaying = (player.timeControlStatus == .playing) || (player.rate > 0.01)
+        if actuallyPlaying != isPlaying {
+            isPlaying = actuallyPlaying
+        }
+        if isPlaying && boostingSpeed == nil {
+            player.rate = library.playbackSpeed
+        }
+        updateNowPlayingInfo()
+    }
+
+    private func beginBackgroundTransitionTask() {
+        endBackgroundTransitionTask()
+        bgTaskId = UIApplication.shared.beginBackgroundTask(withName: "MowanNextEpisode") {
+            Task { @MainActor in
+                endBackgroundTransitionTask()
+            }
+        }
+    }
+
+    private func endBackgroundTransitionTask() {
+        if bgTaskId != .invalid {
+            let id = bgTaskId
+            bgTaskId = .invalid
+            UIApplication.shared.endBackgroundTask(id)
+        }
+    }
+
+    private func installBackgroundAndRemoteControls() {
+        removeBackgroundAndRemoteControls()
+        let nc = NotificationCenter.default
+        bgObserver = nc.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            MainActor.assumeIsolated {
+                handleDidEnterBackground()
+            }
+        }
+        fgObserver = nc.addObserver(
+            forName: UIApplication.willEnterForegroundNotification,
+            object: nil,
+            queue: .main
+        ) { _ in
+            MainActor.assumeIsolated {
+                handleWillEnterForeground()
+            }
+        }
+        interruptionObserver = nc.addObserver(
+            forName: AVAudioSession.interruptionNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { note in
+            let typeRaw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt
+            let optRaw = (note.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt) ?? 0
+            Task { @MainActor in
+                guard let typeRaw, let type = AVAudioSession.InterruptionType(rawValue: typeRaw) else { return }
+                switch type {
+                case .began:
+                    pauseWasInterruption = isPlaying
+                    if isPlaying {
+                        player.pause()
+                        isPlaying = false
+                        saveCurrentProgress(completed: false)
+                        updateNowPlayingInfo()
+                    }
+                case .ended:
+                    let options = AVAudioSession.InterruptionOptions(rawValue: optRaw)
+                    let shouldResume = pauseWasInterruption && options.contains(.shouldResume)
+                    pauseWasInterruption = false
+                    if shouldResume {
+                        try? AVAudioSession.sharedInstance().setActive(true)
+                        player.playImmediately(atRate: library.playbackSpeed)
+                        isPlaying = true
+                        updateNowPlayingInfo()
+                    }
+                @unknown default:
+                    break
+                }
+            }
+        }
+        routeChangeObserver = nc.addObserver(
+            forName: AVAudioSession.routeChangeNotification,
+            object: AVAudioSession.sharedInstance(),
+            queue: .main
+        ) { note in
+            let reasonRaw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            Task { @MainActor in
+                guard let reasonRaw,
+                      let reason = AVAudioSession.RouteChangeReason(rawValue: reasonRaw),
+                      reason == .oldDeviceUnavailable,
+                      isPlaying
+                else { return }
+                player.pause()
+                isPlaying = false
+                pauseWasInterruption = false
+                saveCurrentProgress(completed: false)
+                updateNowPlayingInfo()
+            }
+        }
+
+        let rcc = MPRemoteCommandCenter.shared()
+        rcc.playCommand.isEnabled = true
+        rcc.pauseCommand.isEnabled = true
+        rcc.togglePlayPauseCommand.isEnabled = true
+        rcc.nextTrackCommand.isEnabled = true
+        rcc.previousTrackCommand.isEnabled = true
+        rcc.changePlaybackPositionCommand.isEnabled = true
+
+        remoteTargets = [
+            (rcc.playCommand, rcc.playCommand.addTarget { _ in
+                Task { @MainActor in
+                    if appInBackground && !library.backgroundAudio { return }
+                    if !isPlaying { togglePlayPause() }
+                }
+                return .success
+            }),
+            (rcc.pauseCommand, rcc.pauseCommand.addTarget { _ in
+                Task { @MainActor in
+                    if isPlaying { togglePlayPause() }
+                }
+                return .success
+            }),
+            (rcc.togglePlayPauseCommand, rcc.togglePlayPauseCommand.addTarget { _ in
+                Task { @MainActor in
+                    if appInBackground && !library.backgroundAudio && !isPlaying { return }
+                    togglePlayPause()
+                }
+                return .success
+            }),
+            (rcc.nextTrackCommand, rcc.nextTrackCommand.addTarget { _ in
+                Task { @MainActor in
+                    if episodeIndex < detail.episodes.count - 1 {
+                        skipEpisode(1)
+                    }
+                }
+                return .success
+            }),
+            (rcc.previousTrackCommand, rcc.previousTrackCommand.addTarget { _ in
+                Task { @MainActor in
+                    if episodeIndex > 0 {
+                        skipEpisode(-1)
+                    }
+                }
+                return .success
+            }),
+            (rcc.changePlaybackPositionCommand, rcc.changePlaybackPositionCommand.addTarget { event in
+                guard let posEvent = event as? MPChangePlaybackPositionCommandEvent else { return .commandFailed }
+                let targetTime = posEvent.positionTime
+                Task { @MainActor in
+                    seekTo(seconds: targetTime)
+                }
+                return .success
+            }),
+        ]
+
+        loadNowPlayingArtworkIfNeeded()
+        updateNowPlayingInfo()
+    }
+
+    private func removeBackgroundAndRemoteControls() {
+        let nc = NotificationCenter.default
+        if let o = bgObserver { nc.removeObserver(o); bgObserver = nil }
+        if let o = fgObserver { nc.removeObserver(o); fgObserver = nil }
+        if let o = interruptionObserver { nc.removeObserver(o); interruptionObserver = nil }
+        if let o = routeChangeObserver { nc.removeObserver(o); routeChangeObserver = nil }
+        for (cmd, token) in remoteTargets {
+            cmd.removeTarget(token)
+            cmd.isEnabled = false
+        }
+        remoteTargets.removeAll()
+        artworkTask?.cancel()
+        artworkTask = nil
+        endBackgroundTransitionTask()
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+    }
+
+    private func loadNowPlayingArtworkIfNeeded() {
+        guard nowPlayingArtwork == nil,
+              !detail.series.cover.isEmpty,
+              let url = URL(string: detail.series.cover)
+        else { return }
+        artworkTask?.cancel()
+        artworkTask = Task {
+            guard let (data, _) = try? await URLSession.shared.data(from: url),
+                  !Task.isCancelled,
+                  let image = UIImage(data: data)
+            else { return }
+            let artwork = MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+            await MainActor.run {
+                self.nowPlayingArtwork = artwork
+                self.updateNowPlayingInfo()
+            }
+        }
+    }
+
+    private func updateNowPlayingInfo() {
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: "\(detail.series.title) · 第 \(episodeIndex + 1) 集",
+            MPMediaItemPropertyArtist: detail.series.tags.isEmpty ? "魔丸短剧" : detail.series.tags,
+            MPMediaItemPropertyAlbumTitle: detail.series.title,
+            MPNowPlayingInfoPropertyElapsedPlaybackTime: max(0, currentTimeSec),
+            MPMediaItemPropertyPlaybackDuration: max(0, durationSec),
+            MPNowPlayingInfoPropertyPlaybackRate: isPlaying ? (boostingSpeed ?? library.playbackSpeed) : 0.0,
+            MPNowPlayingInfoPropertyDefaultPlaybackRate: library.playbackSpeed,
+        ]
+        if let artwork = nowPlayingArtwork {
+            info[MPMediaItemPropertyArtwork] = artwork
+        }
+        let rcc = MPRemoteCommandCenter.shared()
+        rcc.nextTrackCommand.isEnabled = episodeIndex < detail.episodes.count - 1
+        rcc.previousTrackCommand.isEnabled = episodeIndex > 0
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 }
 

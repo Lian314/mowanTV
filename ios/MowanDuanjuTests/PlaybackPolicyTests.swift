@@ -66,4 +66,14 @@ final class PlaybackPolicyTests: XCTestCase {
         XCTAssertEqual(PlaybackPolicy.rotateButtonLabel(effectiveLandscape: false), "横屏")
         XCTAssertEqual(PlaybackPolicy.rotateButtonLabel(effectiveLandscape: true), "竖屏")
     }
+
+    func testBackgroundAudioPlaybackPolicy() {
+        XCTAssertTrue(PlaybackPolicy.shouldContinueInBackground(enabled: true, hasActiveItem: true, pausedByUser: false))
+        XCTAssertFalse(PlaybackPolicy.shouldContinueInBackground(enabled: false, hasActiveItem: true, pausedByUser: false))
+        XCTAssertFalse(PlaybackPolicy.shouldContinueInBackground(enabled: true, hasActiveItem: false, pausedByUser: false))
+        XCTAssertFalse(PlaybackPolicy.shouldContinueInBackground(enabled: true, hasActiveItem: true, pausedByUser: true))
+        XCTAssertTrue(PlaybackPolicy.shouldDetachVideoLayer(isInBackground: true, backgroundAudioEnabled: true))
+        XCTAssertFalse(PlaybackPolicy.shouldDetachVideoLayer(isInBackground: true, backgroundAudioEnabled: false))
+        XCTAssertFalse(PlaybackPolicy.shouldDetachVideoLayer(isInBackground: false, backgroundAudioEnabled: true))
+    }
 }

@@ -10,13 +10,13 @@
 
 ## 三端下载（GitHub Releases）
 
-前往最新统一发布页 **[Releases (`v0.16.36`)](https://github.com/Lian314/mowanTV/releases/latest)** 一站下载三端安装包：
+前往最新统一发布页 **[Releases (`v0.16.37`)](https://github.com/Lian314/mowanTV/releases/latest)** 一站下载三端安装包：
 
 | 平台 | 包名 | 安装包 |
 | --- | --- | --- |
-| **iOS 26 / iPadOS 26**（iPhone / iPad 通用） | `com.mowanduanju.ios` | `mowan-duanju-ios-v0.16.36-universal-unsigned.ipa`（无签，支持 AltStore / SideStore / Sideloadly / 巨魔 / 爱思助手 / 自签） |
-| **Android 手机 / 折叠屏**（Android 6.0+） | `com.mowanduanju.mobile` | [mowan-duanju-android-mobile-v0.16.36-universal.apk](releases/mowan-duanju-android-mobile-v0.16.36-universal.apk) |
-| **Android TV 电视遥控版**（Android 6.0+） | `com.mowanduanju.tv` | [mowan-duanju-android-tv-v0.16.36-universal.apk](releases/mowan-duanju-android-tv-v0.16.36-universal.apk) |
+| **iOS 26 / iPadOS 26**（iPhone / iPad 通用） | `com.mowanduanju.ios` | `mowan-duanju-ios-v0.16.37-universal-unsigned.ipa`（无签，支持 AltStore / SideStore / Sideloadly / 巨魔 / 爱思助手 / 自签） |
+| **Android 手机 / 折叠屏**（Android 6.0+） | `com.mowanduanju.mobile` | [mowan-duanju-android-mobile-v0.16.37-universal.apk](releases/mowan-duanju-android-mobile-v0.16.37-universal.apk) |
+| **Android TV 电视遥控版**（Android 6.0+） | `com.mowanduanju.tv` | [mowan-duanju-android-tv-v0.16.37-universal.apk](releases/mowan-duanju-android-tv-v0.16.37-universal.apk) |
 
 ## 仓库架构
 
@@ -48,7 +48,8 @@ mowanTV/
   - 长按倍速：`< 2× → 2×`、`≥ 2× → 3×`，极简轻透明 `>>2×` / `>>3×` 紧贴**视频实际画面居中顶部**；
   - 上下滑切集：**上滑下一集**、**下滑上一集**（自动避开系统边缘手势）；
   - 独立 `−` / `+` 双按钮弹幕设置面板、选集、多清晰度与剧集评论。
-- **纯净零打扰**：三端均无开屏广告、无内置自动更新弹窗、无后台常驻服务。
+  - **后台声音播放（后台听剧）**：手机 / 平板端支持切后台与息屏听剧（自动连播下一集、定时停止、iOS 锁屏/灵动岛播控 & Android 通知栏媒体控制），播控栏与设置页可随时一键开关。
+- **纯净零打扰**：三端均无开屏广告与内置自动更新弹窗；未开启或退出后台听剧时无后台常驻进程。
 
 ## 本地构建与测试
 

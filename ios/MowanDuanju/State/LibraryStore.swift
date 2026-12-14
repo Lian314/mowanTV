@@ -39,6 +39,7 @@ final class LibraryStore {
     var maxQuality: Int = 1080 { didSet { save() } }
     var playbackSpeed: Float = 1.0 { didSet { save() } }
     var autoNext: Bool = true { didSet { save() } }
+    var backgroundAudio: Bool = true { didSet { save() } }
     var frameMode: VideoFrameMode = .fit { didSet { save() } }
     var danmaku: DanmakuSettings = DanmakuSettings() { didSet { save() } }
 
@@ -55,8 +56,55 @@ final class LibraryStore {
         var maxQuality: Int = 1080
         var playbackSpeed: Float = 1.0
         var autoNext: Bool = true
+        var backgroundAudio: Bool = true
         var frameMode: VideoFrameMode = .fit
         var danmaku: DanmakuSettings = DanmakuSettings()
+
+        init() {}
+
+        init(
+            favorites: [Series],
+            history: [WatchProgress],
+            recentSearches: [String],
+            themeId: String,
+            lastLightThemeId: String,
+            lastDarkThemeId: String,
+            maxQuality: Int,
+            playbackSpeed: Float,
+            autoNext: Bool,
+            backgroundAudio: Bool,
+            frameMode: VideoFrameMode,
+            danmaku: DanmakuSettings
+        ) {
+            self.favorites = favorites
+            self.history = history
+            self.recentSearches = recentSearches
+            self.themeId = themeId
+            self.lastLightThemeId = lastLightThemeId
+            self.lastDarkThemeId = lastDarkThemeId
+            self.maxQuality = maxQuality
+            self.playbackSpeed = playbackSpeed
+            self.autoNext = autoNext
+            self.backgroundAudio = backgroundAudio
+            self.frameMode = frameMode
+            self.danmaku = danmaku
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            favorites = try c.decodeIfPresent([Series].self, forKey: .favorites) ?? []
+            history = try c.decodeIfPresent([WatchProgress].self, forKey: .history) ?? []
+            recentSearches = try c.decodeIfPresent([String].self, forKey: .recentSearches) ?? []
+            themeId = try c.decodeIfPresent(String.self, forKey: .themeId) ?? "system"
+            lastLightThemeId = try c.decodeIfPresent(String.self, forKey: .lastLightThemeId) ?? "xuan"
+            lastDarkThemeId = try c.decodeIfPresent(String.self, forKey: .lastDarkThemeId) ?? "obsidian"
+            maxQuality = try c.decodeIfPresent(Int.self, forKey: .maxQuality) ?? 1080
+            playbackSpeed = try c.decodeIfPresent(Float.self, forKey: .playbackSpeed) ?? 1.0
+            autoNext = try c.decodeIfPresent(Bool.self, forKey: .autoNext) ?? true
+            backgroundAudio = try c.decodeIfPresent(Bool.self, forKey: .backgroundAudio) ?? true
+            frameMode = try c.decodeIfPresent(VideoFrameMode.self, forKey: .frameMode) ?? .fit
+            danmaku = try c.decodeIfPresent(DanmakuSettings.self, forKey: .danmaku) ?? DanmakuSettings()
+        }
     }
 
     init() {
@@ -142,6 +190,7 @@ final class LibraryStore {
         maxQuality = snap.maxQuality
         playbackSpeed = snap.playbackSpeed
         autoNext = snap.autoNext
+        backgroundAudio = snap.backgroundAudio
         frameMode = snap.frameMode
         danmaku = snap.danmaku
     }
@@ -158,6 +207,7 @@ final class LibraryStore {
             maxQuality: maxQuality,
             playbackSpeed: playbackSpeed,
             autoNext: autoNext,
+            backgroundAudio: backgroundAudio,
             frameMode: frameMode,
             danmaku: danmaku
         )

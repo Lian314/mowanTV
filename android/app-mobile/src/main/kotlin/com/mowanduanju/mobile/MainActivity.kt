@@ -525,6 +525,11 @@ class MainActivity : Activity() {
     private var video: RemoteVideo? = null
     private var playbackReady = false
     private var pausedForLifecycle = false
+    private var backgroundPlaybackActive = false
+    private var bgAudioButton: TextView? = null
+    private var artworkLoadSeriesId: String? = null
+    private var artworkBitmap: android.graphics.Bitmap? = null
+    private var artworkLoading = false
     private lateinit var hud: LinearLayout
     private var playerTopBar: LinearLayout? = null
     private var touchRotate: TextView? = null
@@ -582,7 +587,19 @@ class MainActivity : Activity() {
     private val tick =
         object : Runnable {
             override fun run() {
-                if (!foreground || isDestroyed) return
+                if (isDestroyed || (!foreground && !backgroundPlaybackActive)) return
+                if (!foreground) {
+                    if (screen == "player") {
+                        if (sleepTimer.poll()) stopForSleep()
+                        val now = android.os.SystemClock.elapsedRealtime()
+                        if (player?.isPlaying == true && now - lastSaved > 5000) {
+                            saveProgress()
+                            syncMediaSession()
+                        }
+                    }
+                    main.postDelayed(this, 1000)
+                    return
+                }
                 if (screen == "player") {
                     if (sleepTimer.poll()) stopForSleep()
                     updateClock()
@@ -834,11 +851,14 @@ class MainActivity : Activity() {
         mediaSession =
             TvMediaSession(
                 this,
-                { if (foreground && screen == "player") requestPlayback(true) },
-                { if (foreground && screen == "player") requestPlayback(false) },
-                { position -> if (foreground && screen == "player") seekTo(position) },
-                { direction -> skipEpisode(direction) },
-                { if (foreground && screen == "player") returnToDetail() },
+                { if (canHandlePlaybackCommand()) requestPlayback(true) },
+                { if (canHandlePlaybackCommand()) requestPlayback(false) },
+                { position -> if (canHandlePlaybackCommand()) seekTo(position) },
+                { direction -> if (canHandlePlaybackCommand()) skipEpisode(direction) },
+                {
+                    if (foreground && screen == "player") returnToDetail()
+                    else if (backgroundPlaybackActive) stopBackgroundPlaybackFromNotification()
+                },
             )
         message(base(), "正在读取本机记录…")
         loadLibrary()
@@ -1029,7 +1049,12 @@ class MainActivity : Activity() {
     }
 
     // 后台执行耗时任务；回到主线程前校验页面代次，避免旧请求覆盖新页面。
-    private fun <T> work(action: () -> T, done: (T) -> Unit, failed: (Throwable) -> Unit) {
+    private fun <T> work(
+        action: () -> T,
+        done: (T) -> Unit,
+        failed: (Throwable) -> Unit,
+        allowBackground: Boolean = false,
+    ) {
         cancelWork()
         val ticket = generation
         val scope = RequestScope()
@@ -1044,7 +1069,7 @@ class MainActivity : Activity() {
                             Unit
                         }
                         if (isDestroyed || generation != ticket) discard()
-                        else if (foreground) done(result)
+                        else if (foreground || (allowBackground && backgroundPlaybackActive)) done(result)
                         else {
                             deferredWork?.discard?.invoke()
                             deferredWork = DeferredUi({ done(result) }, discard)
@@ -1053,7 +1078,8 @@ class MainActivity : Activity() {
                 } catch (e: Exception) {
                     main.post {
                         if (!isDestroyed && generation == ticket) {
-                            if (foreground) failed(e) else deferredWork = DeferredUi({ failed(e) })
+                            if (foreground || (allowBackground && backgroundPlaybackActive)) failed(e)
+                            else deferredWork = DeferredUi({ failed(e) })
                         }
                     }
                 }
@@ -2623,6 +2649,7 @@ class MainActivity : Activity() {
                     lateinit var rotationButton: TextView
                     rotationButton = setting("画面旋转  ·  ${library.videoRotation}°") { showRotationPicker(rotationButton) }
                     toggle("竖屏播放", library.portraitPlayback) { library.portraitPlayback = it }
+                    toggle("后台声音播放", library.backgroundAudio) { library.backgroundAudio = it }
                         .isFocusableInTouchMode = false
                     lateinit var decoder: TextView
                     decoder = setting("解码方式  ·  ${library.videoDecoderMode.label}") { showVideoDecoderPicker(decoder, false) }
@@ -3304,11 +3331,16 @@ class MainActivity : Activity() {
         requestedAutoplay = autoplay
         if (autoplay) sleepStopped = false
         screen = "player"
+        if (foreground) requestNotificationPermissionOnce()
         episodeIndex = selectedIndex
         group = episodeIndex / 20
         panel = false
         playError = false
         waitForEpisodeFrame(resetRetry = !recovering)
+        if (!foreground && backgroundPlaybackActive) {
+            waitingForFirstFrame = false
+            firstFrameWaitSince = null
+        }
         hideAutoplayOverlay = (automaticNext || keepOverlayHidden) && !keepRecoveryStatus
         recoveryDisplayActive = keepRecoveryStatus
         relayAttempted = false
@@ -3641,6 +3673,7 @@ class MainActivity : Activity() {
         }
         transportPlay = null
         sleepButton = null
+        bgAudioButton = null
         if (restoreControls) {
             showPanel(touch = restoreTouchControls)
             if (restoreControlTag != null) controls.findViewWithTag<View>(restoreControlTag)?.requestFocus()
@@ -3697,7 +3730,7 @@ class MainActivity : Activity() {
                         override fun onPlaybackStateChanged(state: Int) {
                             if (!active()) return
                             if (state == Player.STATE_READY) {
-                                if (!p.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
+                                if ((foreground || !backgroundPlaybackActive) && !p.currentTracks.isTypeSelected(C.TRACK_TYPE_VIDEO)) {
                                     playerFailure(
                                         PlaybackException(
                                             "资源没有可解码的视频轨道",
@@ -3706,6 +3739,10 @@ class MainActivity : Activity() {
                                         )
                                     )
                                     return
+                                }
+                                if (!foreground && backgroundPlaybackActive) {
+                                    waitingForFirstFrame = false
+                                    firstFrameWaitSince = null
                                 }
                                 playbackReady = true
                                 episodeDuration = p.duration.coerceAtLeast(0)
@@ -3725,7 +3762,7 @@ class MainActivity : Activity() {
                                 if (sleepTimer.episodeEnded()) stopForSleep()
                                 else if (pendingEpisodeTarget != null) return
                                 else if (
-                                    foreground &&
+                                    (foreground || backgroundPlaybackActive) &&
                                         requestedAutoplay &&
                                         !pausedForLifecycle &&
                                         library.autoNext &&
@@ -3818,12 +3855,13 @@ class MainActivity : Activity() {
                 p.seekTo(position.coerceAtLeast(0))
                 p.prepare()
                 p.playWhenReady =
-                    foreground && requestedAutoplay && !pausedForLifecycle && episodePanel == null
+                    (foreground || backgroundPlaybackActive) && requestedAutoplay && !pausedForLifecycle && episodePanel == null
             },
             { problem ->
                 cancelPromotedPreparation()
                 playerFailure(problem)
             },
+            allowBackground = true,
         )
         // work() 会先取消上一项工作，因此在它建立新任务之后绑定本次接管资源。
         promotedPreparation = pending
@@ -4101,6 +4139,10 @@ class MainActivity : Activity() {
         pendingSeek = null
         startPosition = 0
         waitForEpisodeFrame(resetRetry = true)
+        if (!foreground && backgroundPlaybackActive) {
+            waitingForFirstFrame = false
+            firstFrameWaitSince = null
+        }
         playbackReady = p.playbackState == Player.STATE_READY
         episodeDuration = p.duration.coerceAtLeast(0)
         readySince = android.os.SystemClock.elapsedRealtime()
@@ -4311,7 +4353,11 @@ class MainActivity : Activity() {
                         .build()
                 val diagnostics = PlaybackDiagnostics("player")
                 val renderers = playbackRenderers(this, diagnostics) { decoderMode(detail?.episodes?.getOrNull(episodeIndex)) }
-                ExoPlayer.Builder(this, renderers).setLoadControl(load).build().also {
+                ExoPlayer.Builder(this, renderers)
+                    .setLoadControl(load)
+                    .setWakeMode(C.WAKE_MODE_NETWORK)
+                    .build()
+                    .also {
                     // stop() between episodes can flush a compatible codec instead of resetting it.
                     // The player is always released on leaving playback or entering the background.
                     it.setForegroundMode(true)
@@ -4320,7 +4366,11 @@ class MainActivity : Activity() {
                     // Buffer the start of the queued episode once current media loading settles.
                     it.preloadConfiguration = ExoPlayer.PreloadConfiguration(2_000_000L)
                     it.addListener(bufferingIndicator)
-                    playerView?.player = it
+                    if (foreground) {
+                        playerView?.player = it
+                    } else {
+                        playerView?.player = null
+                    }
                     it.setAudioAttributes(
                         AudioAttributes.Builder()
                             .setUsage(C.USAGE_MEDIA)
@@ -4405,7 +4455,7 @@ class MainActivity : Activity() {
         p.setMediaSource(source)
         p.seekTo(position.coerceAtLeast(0))
         p.prepare()
-        p.playWhenReady = foreground && requestedAutoplay && !pausedForLifecycle
+        p.playWhenReady = (foreground || backgroundPlaybackActive) && requestedAutoplay && !pausedForLifecycle
     }
 
     /** 伴机兜底入口（playerFailure 面板前调用）：起会话成功则切 HLS，失败回落错误面板。 */
@@ -4451,7 +4501,7 @@ class MainActivity : Activity() {
                                 if (sleepTimer.episodeEnded()) stopForSleep()
                                 else if (pendingEpisodeTarget != null) return
                                 else if (
-                                    foreground && requestedAutoplay && !pausedForLifecycle && library.autoNext &&
+                                    (foreground || backgroundPlaybackActive) && requestedAutoplay && !pausedForLifecycle && library.autoNext &&
                                         !sleepStopped &&
                                         episodeIndex + 1 < data.episodes.size
                                 ) {
@@ -4760,6 +4810,10 @@ class MainActivity : Activity() {
             return
         }
         playError = true
+        if (backgroundPlaybackActive) {
+            backgroundPlaybackActive = false
+            BackgroundPlaybackService.stop(this)
+        }
         player?.pause()
         setTouchOverlayVisible(touchControls)
         hud.visibility = View.VISIBLE
@@ -5130,8 +5184,10 @@ class MainActivity : Activity() {
         }
         if (!play) window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         else window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        showHud()
-        updatePlaybackText()
+        if (foreground) {
+            showHud()
+            updatePlaybackText()
+        }
         syncMediaSession()
         // Updating the label is sufficient; rebuilding here loses the focused control.
     }
@@ -5153,7 +5209,7 @@ class MainActivity : Activity() {
     }
 
     private fun skipEpisode(direction: Int, pressedAt: Long = android.os.SystemClock.uptimeMillis()) {
-        if (!foreground || screen != "player" || playerModalOpen() || episodePanel != null) return
+        if (!canRunInPlayer() || (foreground && (playerModalOpen() || episodePanel != null))) return
         val data = detail ?: return
         // A queued key may predate the automatic transition already delivered on the main thread.
         val base = pendingEpisodeTarget ?: if (
@@ -5162,7 +5218,9 @@ class MainActivity : Activity() {
         ) automaticEpisodeFrom else episodeIndex
         val target = base + direction
         if (target !in data.episodes.indices) {
-            Toast.makeText(this, if (direction < 0) "已经是第一集" else "已经是最后一集", Toast.LENGTH_SHORT).show()
+            if (foreground) {
+                Toast.makeText(this, if (direction < 0) "已经是第一集" else "已经是最后一集", Toast.LENGTH_SHORT).show()
+            }
             return
         }
         pendingEpisodeSwitch?.let(main::removeCallbacks)
@@ -5172,10 +5230,10 @@ class MainActivity : Activity() {
         val switch = Runnable {
             pendingEpisodeSwitch = null
             pendingEpisodeTarget = null
-            if (foreground && screen == "player" && generation == ticket && detail === data) {
+            if (canRunInPlayer() && generation == ticket && detail === data) {
                 if (target != episodeIndex) playEpisode(target)
                 else {
-                    if (panel) showPanel() else updatePlaybackText()
+                    if (foreground && panel) showPanel() else updatePlaybackText()
                 }
             }
         }
@@ -5184,8 +5242,135 @@ class MainActivity : Activity() {
         main.postDelayed(switch, 160)
     }
 
+    private fun canRunInPlayer(): Boolean = (foreground || backgroundPlaybackActive) && screen == "player"
+
+    private fun canHandlePlaybackCommand(): Boolean =
+        canRunInPlayer() && !playError && (!foreground || (!playerModalOpen() && episodePanel == null))
+
+    private fun bgAudioButtonText(): String =
+        if (library.backgroundAudio) "后台听 后台开" else "后台听 后台关"
+
+    private fun refreshBackgroundAudioControls() {
+        bgAudioButton?.text = bgAudioButtonText()
+    }
+
+    private fun syncBackgroundBridgeState() {
+        val data = detail
+        val p = player
+        val playing =
+            screen == "player" &&
+                data != null &&
+                p != null &&
+                !playError &&
+                !sleepStopped &&
+                requestedAutoplay &&
+                p.playWhenReady
+        BackgroundPlaybackBridge.token = mediaSession.sessionToken
+        BackgroundPlaybackBridge.seriesTitle = data?.series?.title ?: "魔丸短剧"
+        BackgroundPlaybackBridge.episodeLabel = "第 ${episodeIndex + 1} 集"
+        BackgroundPlaybackBridge.isPlaying = playing
+        BackgroundPlaybackBridge.canPrev = episodeIndex > 0
+        BackgroundPlaybackBridge.canNext = data != null && episodeIndex < data.episodes.lastIndex
+        BackgroundPlaybackBridge.artwork = artworkBitmap
+        BackgroundPlaybackBridge.onTogglePlay = {
+            main.post {
+                if (canHandlePlaybackCommand()) {
+                    val nextPlay = !(player?.playWhenReady ?: requestedAutoplay)
+                    requestPlayback(nextPlay)
+                }
+            }
+        }
+        BackgroundPlaybackBridge.onPrevEpisode = {
+            main.post { if (canHandlePlaybackCommand()) skipEpisode(-1) }
+        }
+        BackgroundPlaybackBridge.onNextEpisode = {
+            main.post { if (canHandlePlaybackCommand()) skipEpisode(1) }
+        }
+        BackgroundPlaybackBridge.onStopBackground = {
+            main.post { stopBackgroundPlaybackFromNotification() }
+        }
+        data?.series?.let(::loadBackgroundArtworkAsync)
+    }
+
+    private fun loadBackgroundArtworkAsync(series: Series) {
+        if (artworkLoadSeriesId == series.id) return
+        artworkLoadSeriesId = series.id
+        artworkBitmap = null
+        val urlText = series.cover
+        if (urlText.isBlank()) return
+        io.execute {
+            val bmp =
+                try {
+                    val conn =
+                        (java.net.URL(urlText).openConnection() as java.net.HttpURLConnection).apply {
+                            connectTimeout = 4000
+                            readTimeout = 4000
+                        }
+                    conn.inputStream.use { stream ->
+                        val raw = android.graphics.BitmapFactory.decodeStream(stream) ?: return@use null
+                        if (raw.width <= 256 && raw.height <= 256) raw
+                        else {
+                            val scale = 256f / maxOf(raw.width, raw.height).coerceAtLeast(1)
+                            val w = (raw.width * scale).toInt().coerceAtLeast(1)
+                            val h = (raw.height * scale).toInt().coerceAtLeast(1)
+                            android.graphics.Bitmap.createScaledBitmap(raw, w, h, true).also {
+                                if (it !== raw) raw.recycle()
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                    null
+                }
+            main.post {
+                if (detail?.series?.id == series.id) {
+                    artworkBitmap = bmp
+                    BackgroundPlaybackBridge.artwork = bmp
+                    if (!foreground && backgroundPlaybackActive) {
+                        BackgroundPlaybackService.sync(this)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun stopBackgroundPlaybackFromNotification() {
+        backgroundPlaybackActive = false
+        BackgroundPlaybackService.stop(this)
+        main.removeCallbacks(tick)
+        if (!foreground && screen == "player") {
+            restoreStoppedPage = true
+            generation++
+            cancelWork()
+            startPosition = currentPosition()
+            saveProgress()
+            releasePlayer()
+            library.flush()
+        } else {
+            cancelEpisodeSwitch()
+            pausedForLifecycle = true
+            requestedAutoplay = false
+            player?.pause()
+            saveProgress()
+            library.flush()
+            mediaSession.deactivate()
+        }
+    }
+
+    private fun requestNotificationPermissionOnce() {
+        if (Build.VERSION.SDK_INT < 33 || !library.backgroundAudio) return
+        if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) {
+            return
+        }
+        val sp = getSharedPreferences("native-library-v1", Context.MODE_PRIVATE)
+        if (sp.getBoolean("notifPermissionAsked", false)) return
+        sp.edit().putBoolean("notifPermissionAsked", true).apply()
+        requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1637)
+    }
+
     private fun syncMediaSession() {
-        if (!foreground || screen != "player") {
+        if (!canRunInPlayer()) {
             mediaSession.deactivate()
             return
         }
@@ -5213,9 +5398,15 @@ class MainActivity : Activity() {
             episodeIndex > 0,
             episodeIndex < data.episodes.lastIndex,
         )
+        if (backgroundPlaybackActive && !foreground) {
+            syncBackgroundBridgeState()
+            BackgroundPlaybackService.sync(this)
+        }
     }
 
     private fun stopForSleep() {
+        backgroundPlaybackActive = false
+        BackgroundPlaybackService.stop(this)
         cancelEpisodeSwitch()
         cancelNextSeason()
         sleepStopped = true
@@ -5228,10 +5419,12 @@ class MainActivity : Activity() {
         saveProgress()
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         playbackText.text = "定时停止已生效 · 观看位置已保存 · 按播放可继续"
-        showHud()
-        if (!playError && episodePanel == null) showPanel()
+        if (foreground) {
+            showHud()
+            if (!playError && episodePanel == null) showPanel()
+            Toast.makeText(this, "定时停止已生效", Toast.LENGTH_LONG).show()
+        }
         syncMediaSession()
-        Toast.makeText(this, "定时停止已生效", Toast.LENGTH_LONG).show()
     }
 
     private fun showSleepPicker(anchor: TextView) {
@@ -5540,6 +5733,11 @@ class MainActivity : Activity() {
         danmaku = item(secondary, "弹幕设置", "danmaku") { social.settings(danmaku) }
         lateinit var comments: TextView
         comments = item(secondary, "本集评论", "comments") { social.showComments(comments) }
+        bgAudioButton =
+            item(secondary, bgAudioButtonText(), "bg_audio") {
+                library.backgroundAudio = !library.backgroundAudio
+                refreshBackgroundAudioControls()
+            }
         lateinit var more: TextView
         more = item(secondary, "更多设置", "playback-settings") { showPlaybackSettings(more) }
         val upcoming = nextSeriesCandidate
@@ -5605,6 +5803,7 @@ class MainActivity : Activity() {
             "自动降低清晰度 ${if (library.autoQualityDowngrade) "开启" else "关闭"}",
             "播放方向 ${if (effectiveIsLandscape()) "横屏" else "竖屏"}",
             "显示网速 ${if (library.showNetworkSpeed) "开启" else "关闭"}",
+            "后台声音播放 ${if (library.backgroundAudio) "开启" else "关闭"}",
         ), anchor, { choice ->
             main.post {
                 if (screen == "player" && anchor.isAttachedToWindow) when (choice) {
@@ -5622,6 +5821,11 @@ class MainActivity : Activity() {
                     12 -> {
                         library.showNetworkSpeed = !library.showNetworkSpeed
                         updatePlaybackNetworkSpeed(android.os.SystemClock.elapsedRealtime())
+                        showPlaybackSettings(anchor)
+                    }
+                    13 -> {
+                        library.backgroundAudio = !library.backgroundAudio
+                        refreshBackgroundAudioControls()
                         showPlaybackSettings(anchor)
                     }
                     9 -> {
@@ -5986,6 +6190,8 @@ class MainActivity : Activity() {
     }
 
     private fun releasePlayer(keepPrepared: Boolean = false, preserveSoftRotation: Boolean = false) {
+        backgroundPlaybackActive = false
+        BackgroundPlaybackService.stop(this)
         stopLongPressBoost()
         cancelPendingOrientationVerify()
         if (!preserveSoftRotation) softPlayerRotate90 = false
@@ -6040,6 +6246,7 @@ class MainActivity : Activity() {
         playbackReady = false
         transportPlay = null
         sleepButton = null
+        bgAudioButton = null
         closeTransport(playbackHttp)
         playbackHttp = null
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -6444,7 +6651,10 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         phoneConsole.resume()
+        val returningFromBackground = backgroundPlaybackActive
         foreground = true
+        backgroundPlaybackActive = false
+        BackgroundPlaybackService.stop(this)
         startGradualPreloading()
         gradualPreloader?.resume()
         social.foreground(true)
@@ -6491,6 +6701,25 @@ class MainActivity : Activity() {
                 val waiting = deferredWork
                 deferredWork = null
                 waiting?.apply?.invoke()
+                if (screen == "player" && player != null) {
+                    playerView?.let { pv ->
+                        if (pv.player !== player) pv.player = player
+                        pv.onResume()
+                    }
+                    if (returningFromBackground) {
+                        val playingNow = player?.playWhenReady == true
+                        requestedAutoplay = playingNow
+                        pausedForLifecycle = !playingNow
+                        if (playingNow) {
+                            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        } else {
+                            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                        }
+                        refreshBackgroundAudioControls()
+                        updatePlaybackText()
+                        if (panel) showPanel()
+                    }
+                }
             }
             homeFeed?.resume()
             if (screen == "catalog" && tab != 0 && tab != 8) favoriteMonitor.check()
@@ -6513,27 +6742,67 @@ class MainActivity : Activity() {
         social.foreground(false)
         homeFeed?.pause()
         foreground = false
-        main.removeCallbacks(tick)
-        networkSpeed.reset()
-        cancelRecovery()
-        cancelPrefetch()
-        mediaSession.deactivate()
-        sleepTimer.cancel()
-        favoriteMonitor.stop()
-        detailAutoplay = false
-        requestedAutoplay = false
-        pausedForLifecycle = true
-        player?.pause()
-        saveProgress()
-        library.flush()
+        val keepBackgroundAudio =
+            BackgroundPlaybackPolicy.shouldContinueInBackground(
+                enabled = library.backgroundAudio,
+                screen = screen,
+                hasMedia = player != null && video != null,
+                pausedByUser = !requestedAutoplay || sleepStopped,
+                playError = playError,
+            )
+        if (keepBackgroundAudio) {
+            backgroundPlaybackActive = true
+            networkSpeed.reset()
+            cancelRecovery()
+            cancelPrefetch()
+            favoriteMonitor.stop()
+            detailAutoplay = false
+            saveProgress()
+            library.flush()
+            main.removeCallbacks(tick)
+            main.postDelayed(tick, 1000)
+            syncMediaSession()
+            syncBackgroundBridgeState()
+            BackgroundPlaybackService.sync(this)
+        } else {
+            backgroundPlaybackActive = false
+            BackgroundPlaybackService.stop(this)
+            main.removeCallbacks(tick)
+            networkSpeed.reset()
+            cancelRecovery()
+            cancelPrefetch()
+            mediaSession.deactivate()
+            sleepTimer.cancel()
+            favoriteMonitor.stop()
+            detailAutoplay = false
+            requestedAutoplay = false
+            pausedForLifecycle = true
+            player?.pause()
+            saveProgress()
+            library.flush()
+        }
         super.onPause()
     }
 
-    // 应用离开前台时暂停播放及后台活动，防止页面不可见时继续消耗资源。
+    // 应用离开前台时暂停播放及后台活动；开启后台声音播放时仅解绑视频渲染表面并保留声音与通知控制。
     override fun onStop() {
         phoneConsole.stop()
         homeFeed?.close()
         homeFeed = null
+        if (backgroundPlaybackActive && screen == "player" && player != null) {
+            startPosition = currentPosition()
+            saveProgress()
+            playerView?.onPause()
+            playerView?.player = null
+            player?.clearVideoSurface()
+            artwork.cancelPage(clearMemory = true)
+            library.flush()
+            syncMediaSession()
+            BackgroundPlaybackService.sync(this)
+            super.onStop()
+            return
+        }
+        BackgroundPlaybackService.stop(this)
         restoreStoppedPage = true
         generation++
         cancelWork()
@@ -6568,6 +6837,12 @@ class MainActivity : Activity() {
         saveProgress()
         cloudAccount.destroy()
         releasePlayer()
+        BackgroundPlaybackBridge.onTogglePlay = null
+        BackgroundPlaybackBridge.onPrevEpisode = null
+        BackgroundPlaybackBridge.onNextEpisode = null
+        BackgroundPlaybackBridge.onStopBackground = null
+        BackgroundPlaybackBridge.token = null
+        BackgroundPlaybackBridge.artwork = null
         library.close()
         artwork.close()
         releaseCatalogViews()

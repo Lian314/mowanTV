@@ -83,6 +83,12 @@ class Library(context: Context) {
             viewing = viewing.copy(autoQualityDowngrade = value)
             put("autoQualityDowngrade", value)
         }
+    var backgroundAudio: Boolean
+        get() = viewing.backgroundAudio
+        set(value) {
+            viewing = viewing.copy(backgroundAudio = value)
+            put("backgroundAudio", value)
+        }
     var showNetworkSpeed: Boolean
         get() = viewing.showNetworkSpeed
         set(value) {

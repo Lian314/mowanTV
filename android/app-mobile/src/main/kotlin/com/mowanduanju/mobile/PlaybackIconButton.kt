@@ -68,11 +68,20 @@ internal class PlaybackIconButton(context: Context, private val action: String) 
 
     override fun onDraw(canvas: Canvas) {
         val d = resources.displayMetrics.density
-        if (action == "speed" || action == "quality") {
+        if (action == "speed" || action == "quality" || action == "bg_audio") {
             val label = text.toString().substringAfterLast(' ')
             val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                color = Color.WHITE
-                textSize = (if (action == "quality") 14 else 16) * resources.displayMetrics.scaledDensity
+                color =
+                    if (action == "bg_audio" && label.endsWith("开")) {
+                        Color.parseColor("#F3D792")
+                    } else {
+                        Color.WHITE
+                    }
+                textSize = when (action) {
+                    "bg_audio" -> 13f
+                    "quality" -> 14f
+                    else -> 16f
+                } * resources.displayMetrics.scaledDensity
                 typeface = TvStyle.serifBold
                 textAlign = Paint.Align.CENTER
             }

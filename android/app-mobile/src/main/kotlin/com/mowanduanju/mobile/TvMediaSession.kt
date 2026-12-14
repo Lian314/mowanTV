@@ -10,7 +10,7 @@ import android.media.session.PlaybackState
 import android.os.Handler
 import android.os.Looper
 
-/** Foreground-only session; no background playback service or extra runtime dependency. */
+/** System MediaSession adapter for play/pause/skip/seek controls and background notification media style. */
 class TvMediaSession(
     context: Context,
     onPlay: () -> Unit,
@@ -38,6 +38,10 @@ class TvMediaSession(
                 Handler(Looper.getMainLooper()),
             )
         }
+
+    val sessionToken: MediaSession.Token
+        get() = session.sessionToken
+
     private var metadataKey = ""
 
     fun update(

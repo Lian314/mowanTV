@@ -62,4 +62,22 @@ enum PlaybackPolicy {
         let renderedHeight = stageSize.width / videoAspect
         return max(0, (stageSize.height - renderedHeight) / 2.0)
     }
+
+    /// Background audio playback continues only when enabled, a media item is loaded,
+    /// and playback was not explicitly paused by the user.
+    static func shouldContinueInBackground(
+        enabled: Bool,
+        hasActiveItem: Bool,
+        pausedByUser: Bool
+    ) -> Bool {
+        enabled && hasActiveItem && !pausedByUser
+    }
+
+    /// Video layer must detach from `AVPlayer` in background so iOS permits audio-only playback.
+    static func shouldDetachVideoLayer(
+        isInBackground: Bool,
+        backgroundAudioEnabled: Bool
+    ) -> Bool {
+        isInBackground && backgroundAudioEnabled
+    }
 }
