@@ -860,111 +860,7 @@ struct VideoPlayerView: View {
         let keyWin = active?.windows.first(where: { $0.isKeyWindow }) ?? active?.windows.first
         return keyWin?.safeAreaInsets ?? .zero
     }
-}
 
-// MARK: - AVPlayerLayer Host (Exposes Exact Rendered videoRect!)
-
-private struct AVPlayerLayerHost: UIViewRepresentable {
-    let player: AVPlayer
-    let frameMode: VideoFrameMode
-    let isInBackground: Bool
-    let allowBackgroundAudio: Bool
-    let onVideoRectChanged: (CGRect, CGSize) -> Void
-
-    func makeUIView(context: Context) -> PlayerLayerUIView {
-        let view = PlayerLayerUIView()
-        view.boundPlayer = player
-        view.allowBackgroundAudio = allowBackgroundAudio
-        view.detachedForBackground = isInBackground
-        view.playerLayer.player = isInBackground ? nil : player
-        view.onVideoRectChanged = onVideoRectChanged
-        applyGravity(to: view.playerLayer)
-        return view
-    }
-
-    func updateUIView(_ uiView: PlayerLayerUIView, context: Context) {
-        uiView.boundPlayer = player
-        uiView.allowBackgroundAudio = allowBackgroundAudio
-        uiView.detachedForBackground = isInBackground
-        let desiredPlayer: AVPlayer? = isInBackground ? nil : player
-        if uiView.playerLayer.player !== desiredPlayer {
-            uiView.playerLayer.player = desiredPlayer
-        }
-        uiView.onVideoRectChanged = onVideoRectChanged
-        applyGravity(to: uiView.playerLayer)
-        if !isInBackground {
-            uiView.emitVideoRect()
-        }
-    }
-
-    private func applyGravity(to layer: AVPlayerLayer) {
-        switch frameMode {
-        case .fit: layer.videoGravity = .resizeAspect
-        case .zoom: layer.videoGravity = .resizeAspectFill
-        case .fill: layer.videoGravity = .resize
-        }
-    }
-
-    final class PlayerLayerUIView: UIView {
-        override static var layerClass: AnyClass { AVPlayerLayer.self }
-        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
-        weak var boundPlayer: AVPlayer?
-        var allowBackgroundAudio = true
-        var detachedForBackground = false
-        var onVideoRectChanged: ((CGRect, CGSize) -> Void)?
-        private var rectObservation: NSKeyValueObservation?
-        private var bgToken: NSObjectProtocol?
-        private var fgToken: NSObjectProtocol?
-        private var lastRect: CGRect = .zero
-
-        override init(frame: CGRect) {
-            super.init(frame: frame)
-            backgroundColor = .black
-            rectObservation = playerLayer.observe(\.videoRect, options: [.new]) { [weak self] _, _ in
-                DispatchQueue.main.async { self?.emitVideoRect() }
-            }
-            let nc = NotificationCenter.default
-            // Detach playerLayer synchronously before UIKit finishes background transition so AVPlayer continues audio.
-            bgToken = nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self, self.allowBackgroundAudio else { return }
-                    self.detachedForBackground = true
-                    self.playerLayer.player = nil
-                }
-            }
-            fgToken = nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self else { return }
-                    self.detachedForBackground = false
-                    if self.playerLayer.player !== self.boundPlayer {
-                        self.playerLayer.player = self.boundPlayer
-                    }
-                }
-            }
-        }
-
-        deinit {
-            if let bgToken { NotificationCenter.default.removeObserver(bgToken) }
-            if let fgToken { NotificationCenter.default.removeObserver(fgToken) }
-        }
-
-        required init?(coder: NSCoder) { fatalError() }
-
-        override func layoutSubviews() {
-            super.layoutSubviews()
-            emitVideoRect()
-        }
-
-        func emitVideoRect() {
-            guard playerLayer.player != nil else { return }
-            let rect = playerLayer.videoRect
-            let natural = playerLayer.player?.currentItem?.presentationSize ?? .zero
-            if rect != lastRect || natural.width > 0 {
-                lastRect = rect
-                onVideoRectChanged?(rect, natural)
-            }
-        }
-    }
     // MARK: - Background Audio, Now Playing & Remote Commands
 
     private func handleScenePhase(_ phase: ScenePhase) {
@@ -1224,6 +1120,111 @@ private struct AVPlayerLayerHost: UIViewRepresentable {
         rcc.nextTrackCommand.isEnabled = episodeIndex < detail.episodes.count - 1
         rcc.previousTrackCommand.isEnabled = episodeIndex > 0
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+    }
+}
+
+// MARK: - AVPlayerLayer Host (Exposes Exact Rendered videoRect!)
+
+private struct AVPlayerLayerHost: UIViewRepresentable {
+    let player: AVPlayer
+    let frameMode: VideoFrameMode
+    let isInBackground: Bool
+    let allowBackgroundAudio: Bool
+    let onVideoRectChanged: (CGRect, CGSize) -> Void
+
+    func makeUIView(context: Context) -> PlayerLayerUIView {
+        let view = PlayerLayerUIView()
+        view.boundPlayer = player
+        view.allowBackgroundAudio = allowBackgroundAudio
+        view.detachedForBackground = isInBackground
+        view.playerLayer.player = isInBackground ? nil : player
+        view.onVideoRectChanged = onVideoRectChanged
+        applyGravity(to: view.playerLayer)
+        return view
+    }
+
+    func updateUIView(_ uiView: PlayerLayerUIView, context: Context) {
+        uiView.boundPlayer = player
+        uiView.allowBackgroundAudio = allowBackgroundAudio
+        uiView.detachedForBackground = isInBackground
+        let desiredPlayer: AVPlayer? = isInBackground ? nil : player
+        if uiView.playerLayer.player !== desiredPlayer {
+            uiView.playerLayer.player = desiredPlayer
+        }
+        uiView.onVideoRectChanged = onVideoRectChanged
+        applyGravity(to: uiView.playerLayer)
+        if !isInBackground {
+            uiView.emitVideoRect()
+        }
+    }
+
+    private func applyGravity(to layer: AVPlayerLayer) {
+        switch frameMode {
+        case .fit: layer.videoGravity = .resizeAspect
+        case .zoom: layer.videoGravity = .resizeAspectFill
+        case .fill: layer.videoGravity = .resize
+        }
+    }
+
+    final class PlayerLayerUIView: UIView {
+        override static var layerClass: AnyClass { AVPlayerLayer.self }
+        var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+        weak var boundPlayer: AVPlayer?
+        var allowBackgroundAudio = true
+        var detachedForBackground = false
+        var onVideoRectChanged: ((CGRect, CGSize) -> Void)?
+        private var rectObservation: NSKeyValueObservation?
+        private var bgToken: NSObjectProtocol?
+        private var fgToken: NSObjectProtocol?
+        private var lastRect: CGRect = .zero
+
+        override init(frame: CGRect) {
+            super.init(frame: frame)
+            backgroundColor = .black
+            rectObservation = playerLayer.observe(\.videoRect, options: [.new]) { [weak self] _, _ in
+                DispatchQueue.main.async { self?.emitVideoRect() }
+            }
+            let nc = NotificationCenter.default
+            // Detach playerLayer synchronously before UIKit finishes background transition so AVPlayer continues audio.
+            bgToken = nc.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.allowBackgroundAudio else { return }
+                    self.detachedForBackground = true
+                    self.playerLayer.player = nil
+                }
+            }
+            fgToken = nc.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self else { return }
+                    self.detachedForBackground = false
+                    if self.playerLayer.player !== self.boundPlayer {
+                        self.playerLayer.player = self.boundPlayer
+                    }
+                }
+            }
+        }
+
+        deinit {
+            if let bgToken { NotificationCenter.default.removeObserver(bgToken) }
+            if let fgToken { NotificationCenter.default.removeObserver(fgToken) }
+        }
+
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            emitVideoRect()
+        }
+
+        func emitVideoRect() {
+            guard playerLayer.player != nil else { return }
+            let rect = playerLayer.videoRect
+            let natural = playerLayer.player?.currentItem?.presentationSize ?? .zero
+            if rect != lastRect || natural.width > 0 {
+                lastRect = rect
+                onVideoRectChanged?(rect, natural)
+            }
+        }
     }
 }
 
